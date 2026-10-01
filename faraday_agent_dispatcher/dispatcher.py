@@ -37,7 +37,7 @@ from aiohttp.client_exceptions import (
     ClientConnectorSSLError,
 )
 import click
-from faraday_agent_dispatcher.config import reset_config
+from faraday_agent_dispatcher.config_store import ConfigStore, YamlStore, load_config, persist_config
 from faraday_agent_dispatcher.executor_helper import (
     StdErrLineProcessor,
     StdOutLineProcessor,
@@ -51,7 +51,6 @@ import faraday_agent_dispatcher.logger as logging
 from faraday_agent_dispatcher import config
 from faraday_agent_dispatcher.config import (
     Sections,
-    save_config,
     control_config,
 )
 from faraday_agent_dispatcher.utils.metadata_utils import (
@@ -71,8 +70,9 @@ class Dispatcher:
         CONNECTION_CHECK = "Connection check"
         EXECUTOR = "EXECUTOR"
 
-    def __init__(self, session, config_path=None, *args, **kwargs):
-        reset_config(filepath=config_path)
+    def __init__(self, session, config_path=None, *args, store: ConfigStore = None, **kwargs):
+        self.store = store or YamlStore(config_path)
+        load_config(self.store)
         self.update_executors()
         try:
             control_config()
@@ -187,7 +187,7 @@ class Dispatcher:
                 if Sections.TOKENS not in config.instance:
                     config.instance[Sections.TOKENS] = {}
                 config.instance[Sections.TOKENS]["agent"] = self.agent_token
-                save_config(self.config_path)
+                persist_config(self.store)
             except ClientResponseError as e:
                 if e.status == 404:
                     logger.error("404 HTTP ERROR received: Can't connect to the server")

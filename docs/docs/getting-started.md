@@ -251,6 +251,26 @@ $ faraday-dispatcher run --token={TOKEN}
     $ faraday-dispatcher run
     ```
 
+### Storing the configuration in a database
+
+By default the configuration is stored in `~/.faraday/config/dispatcher.yaml`
+(or the file passed with `-c`). Alternatively, it can be stored in a SQLite
+database by adding the `--use-db` option to both `run` and `config-wizard`:
+
+```shell
+$ faraday-dispatcher config-wizard --use-db
+$ faraday-dispatcher run --use-db
+```
+
+The database is created at `~/.faraday/config/dispatcher.db`, readable only by
+its owner. Use `--db-file PATH` to choose another location (it implies `--use-db`).
+
+The first time the database is used, the yaml configuration (the `-c` file or the
+default one) is imported into it. The yaml file is not modified, so you can go
+back by running without `--use-db`. From then on, the database is the source of
+truth: a `-c` file passed along a database that already holds a configuration is
+ignored, with a warning.
+
 ### Running an executor from faraday
 
 1. Go to https://__{faraday_server_host}__/automation/agents
