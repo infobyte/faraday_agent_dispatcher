@@ -45,6 +45,20 @@ $ docker run -v {ABSOLUTE_PATH_TO_YAML}:/root/.faraday/config/dispatcher.yaml fa
     As we explain in the [getting started guide][getting-started], you only need the token the first time you run
     an agent
 
+Instead of editing the server section, you can set it with environment variables,
+which override the values in the .yaml file:
+
+```sh
+$ docker run -v {ABSOLUTE_PATH_TO_YAML}:/root/.faraday/config/dispatcher.yaml \
+    -e FARADAY_URL=https://https.host.com \
+    -e FARADAY_AGENT_TOKEN={AGENT_TOKEN} \
+    faradaysec/faraday_agent_dispatcher
+```
+
+`FARADAY_AGENT_TOKEN` is the 64 characters token of an agent already created in
+Faraday, so the agent does not need to register. See all the variables in the
+[getting started guide][getting-started].
+
 ### Templates
 
 We currently have 2 templates:

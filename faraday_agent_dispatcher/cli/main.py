@@ -30,6 +30,7 @@ from faraday_agent_dispatcher.cli.wizard import Wizard, DEFAULT_PAGE_SIZE
 from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
 from faraday_agent_dispatcher import config, __version__
 from faraday_agent_dispatcher.config_store import ConfigStore, SqliteStore, YamlStore
+from faraday_agent_dispatcher.cli.utils.run_options import RunOptions, apply_run_options, validate_url
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 import faraday_agent_dispatcher.logger as logging
 from pathlib import Path
@@ -56,8 +57,17 @@ def build_store(config_filepath, use_db: bool, db_file, logger) -> ConfigStore:
     return store
 
 
-def process_config_file(config_filepath, use_db: bool, db_file, logger) -> ConfigStore:
+def config_exists(store: ConfigStore) -> bool:
+    if isinstance(store, YamlStore):
+        return config.yaml_config_exists(store.path)
+    return not store.is_empty() or config.yaml_config_exists(store.import_from)
+
+
+def process_config_file(config_filepath, use_db: bool, db_file, logger, bootstrap: bool = False) -> ConfigStore:
+    """With bootstrap, a missing config is created from the example config instead of exiting"""
     store = build_store(config_filepath, use_db, db_file, logger)
+    if bootstrap:
+        return store
     if isinstance(store, YamlStore):
         if config_filepath is None and not os.path.exists(config.CONFIG_FILENAME):
             logger.info(
@@ -73,11 +83,14 @@ def process_config_file(config_filepath, use_db: bool, db_file, logger) -> Confi
     return store
 
 
-async def main(config_file, logger, token, use_db=False, db_file=None):
-    store = process_config_file(config_file, use_db, db_file, logger)
+async def main(config_file, logger, token, use_db=False, db_file=None, run_options: RunOptions = None):
+    run_options = run_options or RunOptions()
+    store = process_config_file(config_file, use_db, db_file, logger, bootstrap=run_options.url is not None)
 
     async with ClientSession(raise_for_status=True, trust_env=True) as session:
         try:
+            if run_options.any():
+                apply_run_options(store, run_options, config_existed=config_exists(store))
             dispatcher = Dispatcher(session, store=store)
         except ValueError as ex:
             print(f"{Bcolors.FAIL}Error configuring dispatcher: " f"{Bcolors.BOLD}{str(ex)}{Bcolors.ENDC}")
@@ -123,6 +136,35 @@ async def main(config_file, logger, token, use_db=False, db_file=None):
 )
 @click.option("--token", help="Registration token from Faraday server")
 @click.option(
+    "--url",
+    envvar="FARADAY_URL",
+    callback=validate_url,
+    help="Faraday server URL, like https://faraday.example.com:5985/base_route. "
+    "Sets host, ports, ssl and base route [env: FARADAY_URL]",
+)
+@click.option(
+    "--agent-token",
+    envvar="FARADAY_AGENT_TOKEN",
+    help="Agent token already issued by Faraday, skips the registration [env: FARADAY_AGENT_TOKEN]",
+)
+@click.option(
+    "--name",
+    envvar="FARADAY_AGENT_NAME",
+    help="Agent name used when registering, defaults to the hostname for a new config [env: FARADAY_AGENT_NAME]",
+)
+@click.option(
+    "--ssl-cert",
+    envvar="FARADAY_SSL_CERT",
+    type=click.Path(dir_okay=False),
+    help="CA certificate to verify the Faraday server [env: FARADAY_SSL_CERT]",
+)
+@click.option(
+    "--ssl-ignore/--no-ssl-ignore",
+    envvar="FARADAY_SSL_IGNORE",
+    default=None,
+    help="Skip the Faraday server certificate verification [env: FARADAY_SSL_IGNORE]",
+)
+@click.option(
     "--use-db",
     is_flag=True,
     default=False,
@@ -135,10 +177,24 @@ async def main(config_file, logger, token, use_db=False, db_file=None):
     type=click.Path(dir_okay=False),
     help=f"Path to the SQLite database, implies --use-db [default: {config.DB_FILENAME}]",
 )
-def run(config_file, logdir, log_level, debug, token=None, use_db=False, db_file=None):
+def run(
+    config_file,
+    logdir,
+    log_level,
+    debug,
+    token=None,
+    url=None,
+    agent_token=None,
+    name=None,
+    ssl_cert=None,
+    ssl_ignore=None,
+    use_db=False,
+    db_file=None,
+):
     logger = setting_logger(debug, log_level, logdir)
+    run_options = RunOptions(url=url, agent_token=agent_token, name=name, ssl_cert=ssl_cert, ssl_ignore=ssl_ignore)
     try:
-        exit_code = asyncio.run(main(config_file, logger, token, use_db, db_file))
+        exit_code = asyncio.run(main(config_file, logger, token, use_db, db_file, run_options))
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as e:
