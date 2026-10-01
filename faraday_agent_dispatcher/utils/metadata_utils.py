@@ -78,7 +78,9 @@ def full_check_metadata(metadata) -> bool:
     return all(k in metadata for k in INFO_METADATA_KEYS) and check_metadata(metadata)
 
 
-async def check_commands(metadata: dict) -> bool:
+async def check_commands(metadata: dict, verbose: bool = True) -> bool:
+    """With verbose=False, only used to report availability, the checks output is logged as debug"""
+
     async def run_check_command(cmd: str) -> int:
         proc = await asyncio.create_subprocess_shell(
             cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
@@ -88,7 +90,8 @@ async def check_commands(metadata: dict) -> bool:
             if len(stdout) > 0:
                 logger.debug(f"Dependency check {cmd} prints: {stdout.decode()}")
             if len(stderr) > 0:
-                logger.error(f"Dependency check {cmd} prints to " f"error: {stderr.decode()}")
+                log = logger.error if verbose else logger.debug
+                log(f"Dependency check {cmd} prints to " f"error: {stderr.decode()}")
             if len(stdout) == 0 and len(stderr) == 0:
                 break
 
@@ -99,7 +102,8 @@ async def check_commands(metadata: dict) -> bool:
         if response != 0:
             return False
 
-    logger.info("Dependency check ended. Ready to go")
+    if verbose:
+        logger.info("Dependency check ended. Ready to go")
     return True
     # Async check if needed
     # check_coros = [run_check_command(cmd) for cmd in metadata["check_cmds"]]

@@ -94,6 +94,7 @@ class ExecutorSchema(schema.Schema):
     repo_name = fields.String()
     cmd = fields.String()
     website = fields.String()
+    enabled = fields.Boolean()
     varenvs = fields.Dict(required=True)
     params = ParamsField(required=True)
 
