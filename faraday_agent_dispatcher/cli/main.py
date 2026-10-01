@@ -27,7 +27,7 @@ import asyncio
 from aiohttp import ClientSession
 
 from faraday_agent_dispatcher.cli.wizard import Wizard, DEFAULT_PAGE_SIZE
-from faraday_agent_dispatcher.dispatcher_io import Dispatcher, DispatcherNamespace
+from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
 from faraday_agent_dispatcher import config, __version__
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 import faraday_agent_dispatcher.logger as logging
