@@ -18,6 +18,7 @@ Storage backends for the dispatcher configuration.
 Every backend loads and saves the same dict shape used by `config.instance`
 (server / tokens / agent sections, with the executors under the agent section).
 """
+
 import json
 import os
 import sqlite3
