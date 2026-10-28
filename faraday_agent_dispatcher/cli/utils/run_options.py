@@ -2,6 +2,7 @@
 Settings that `faraday-dispatcher run` accepts as options or environment variables,
 so a dispatcher can be started without running the config wizard first.
 """
+
 import socket
 from dataclasses import dataclass
 from typing import Dict, Optional
