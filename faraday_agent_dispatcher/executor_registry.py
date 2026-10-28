@@ -19,6 +19,7 @@ While the dispatcher runs, this registry is the only writer of the executors
 section: every change is validated, persisted through the config store and then
 applied to the in-memory executors.
 """
+
 import asyncio
 from copy import deepcopy
 from typing import Dict, Optional
