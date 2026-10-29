@@ -22,6 +22,7 @@ import json
 import aiohttp
 import socketio
 import asyncio
+import time
 import hashlib
 from datetime import datetime
 from pathlib import Path
@@ -70,6 +71,8 @@ logger = logging.get_logger()
 
 # Socket.IO drops the connection on messages over 1MB by default
 MANIFESTS_CHUNK_BYTES = 256 * 1024
+# Checking every manifest's dependencies takes seconds, reconnections reuse the result
+CAPABILITIES_CACHE_SECONDS = 600
 
 logging.setup_logging()
 
@@ -102,6 +105,8 @@ class Dispatcher:
         self.registry = ExecutorRegistry(self.store)
         self.executors: Dict[str, Executor] = self.registry.build_executors()
         self.capabilities_task = None
+        self._available_executors = None
+        self._available_executors_at = 0.0
         self.ws_ssl_enabled = self.api_ssl_enabled = config.instance[Sections.SERVER].get("ssl", False)
         self.sio = socketio.AsyncClient()
         ssl_cert_path = config.instance[Sections.SERVER].get("ssl_cert", None)
@@ -235,18 +240,25 @@ class Dispatcher:
         serves the released manifests itself (GET /_api/v3/agents/get_manifests), the
         bundled ones are sent apart with agent_manifests.
         """
-        executors = []
-        # One by one, to avoid spawning every check command at once
-        for name, metadata in sorted(all_manifests().items()):
-            available = check_metadata(metadata) and await check_commands(metadata, verbose=False)
-            executors.append({"repo_name": name, "available": available})
         bundled = self.bundled_manifests()
         return {
             "version": __version__,
-            "executors": executors,
+            "executors": await self.available_executors(),
             "manifests_digest": manifests_digest(bundled),
             "manifests_count": len(bundled),
         }
+
+    async def available_executors(self) -> List[dict]:
+        now = time.monotonic()
+        if self._available_executors is None or now - self._available_executors_at > CAPABILITIES_CACHE_SECONDS:
+            executors = []
+            # One by one, to avoid spawning every check command at once
+            for name, metadata in sorted(all_manifests().items()):
+                available = check_metadata(metadata) and await check_commands(metadata, verbose=False)
+                executors.append({"repo_name": name, "available": available})
+            self._available_executors = executors
+            self._available_executors_at = now
+        return self._available_executors
 
     def manifests_payloads(self) -> List[dict]:
         """
@@ -787,6 +799,9 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         await self.dispatcher.refresh_websocket_token()
         await self.emit("join_agent", self.dispatcher.join_agent_payload())
         if self.dispatcher.registry.remote_config_enabled:
+            # A flapping connection must not pile up scans
+            if self.dispatcher.capabilities_task:
+                self.dispatcher.capabilities_task.cancel()
             self.dispatcher.capabilities_task = asyncio.create_task(self.send_capabilities())
 
     async def send_capabilities(self):

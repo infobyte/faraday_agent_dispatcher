@@ -22,6 +22,7 @@ from faraday_agent_dispatcher.utils.metadata_utils import (
     check_metadata,
 )
 from faraday_agent_dispatcher.config import Sections
+from faraday_agent_dispatcher.executor import INVALID_NAME_CHARACTERS
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 from faraday_agent_dispatcher.cli.utils.general_inputs import (
     choose_adm,
@@ -45,7 +46,7 @@ class Wizard:
         Sections.EXECUTOR_PARAMS,
         Sections.EXECUTOR_VARENVS,
     ]
-    SPECIAL_CHARACTER = [",", "/", "\\"]
+    SPECIAL_CHARACTER = INVALID_NAME_CHARACTERS
 
     def __init__(self, config_filepath: Path = None, store: ConfigStore = None):
         self.store = store or YamlStore(config_filepath)

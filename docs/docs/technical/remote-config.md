@@ -6,13 +6,19 @@ the dispatcher's configuration (the yaml file, or the database with `--use-db`).
 The configuration, including the executors' secrets, is kept by the dispatcher
 only.
 
-To keep an agent configurable only locally, set `remote_config` to `false`:
+Remote configuration is disabled by default. Enable it with `remote_config` in the
+agent section, or start the dispatcher with `--remote-config` (or
+`FARADAY_REMOTE_CONFIG=true`), which saves it to the configuration:
 
 ```yaml
 agent:
   agent_name: scanner-01
-  remote_config: false
+  remote_config: true
 ```
+
+Until faradaysec/faraday#8557 is deployed in your Faraday, keep it disabled: the
+executors' environment variables would travel through a channel that Faraday
+does not isolate yet.
 
 ## Rules
 

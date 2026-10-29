@@ -7,6 +7,7 @@ from faraday_agent_dispatcher import config, executor_registry
 from faraday_agent_dispatcher.config import Sections
 from faraday_agent_dispatcher.config_store import SqliteStore, YamlStore, load_config
 from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
+from faraday_agent_dispatcher.executor import Executor
 from faraday_agent_dispatcher.executor_registry import ExecutorConfigError, ExecutorRegistry
 from faraday_agent_dispatcher.utils.metadata_utils import executor_metadata
 
@@ -22,6 +23,7 @@ BASE_CONFIG = {
     Sections.TOKENS: {"agent": "a" * 64},
     Sections.AGENT: {
         "agent_name": "scanner-01",
+        "remote_config": True,
         Sections.EXECUTORS: {
             "custom": {
                 "cmd": "exit 0",
@@ -152,10 +154,48 @@ async def test_delete(registry, store):
 
 
 @pytest.mark.asyncio
-async def test_remote_config_opt_out(registry, store):
-    config.instance[Sections.AGENT]["remote_config"] = False
+@pytest.mark.parametrize("value", [False, "false", "False", "f", None], ids=repr)
+async def test_remote_config_disabled(registry, store, value):
+    if value is None:
+        # Disabled unless the agent opts in
+        config.instance[Sections.AGENT].pop("remote_config")
+    else:
+        config.instance[Sections.AGENT]["remote_config"] = value
+    assert not registry.remote_config_enabled
     with pytest.raises(ExecutorConfigError, match="disabled"):
         await registry.apply({"action": "delete", "name": "custom"})
+    assert "custom" in stored_executors(store)
+
+
+@pytest.mark.parametrize("value", [True, "true", "True"], ids=repr)
+def test_remote_config_enabled(registry, value):
+    config.instance[Sections.AGENT]["remote_config"] = value
+    assert registry.remote_config_enabled
+
+
+def test_remote_config_must_be_a_bool(store):
+    config.instance[Sections.AGENT]["remote_config"] = "nope"
+    with pytest.raises(ValueError, match="remote_config"):
+        config.control_config()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["a/b", "x,y", "c\\d"])
+async def test_create_rejects_wizard_invalid_names(registry, store, name):
+    with pytest.raises(ExecutorConfigError, match="can't contain"):
+        await registry.apply({"action": "create", "name": name, "repo_name": "nessus"})
+    assert name not in stored_executors(store)
+
+
+@pytest.mark.parametrize("value, enabled", [("false", False), ("False", False), ("true", True), (False, False)])
+def test_executor_enabled_parses_strings(value, enabled):
+    executor = Executor("x", {"cmd": "exit 0", "max_size": 65536, "enabled": value})
+    assert executor.enabled is enabled
+
+
+def test_executor_enabled_must_be_a_bool():
+    with pytest.raises(ValueError, match="enabled"):
+        Executor("x", {"cmd": "exit 0", "max_size": 65536, "enabled": "nope"})
 
 
 @pytest.mark.asyncio
@@ -243,6 +283,57 @@ async def test_capabilities_payload(dispatcher, monkeypatch):
     assert available["nessus"] is True
     assert not any(value for name, value in available.items() if name != "nessus")
     assert payload["manifests_count"] == len(dispatcher.bundled_manifests())
+
+
+@pytest.mark.asyncio
+async def test_capabilities_scan_is_cached(dispatcher, monkeypatch):
+    calls = []
+
+    async def counting_check(metadata, verbose=True):
+        calls.append(metadata.get("name"))
+        return True
+
+    monkeypatch.setattr("faraday_agent_dispatcher.dispatcher.check_commands", counting_check)
+    await dispatcher.capabilities_payload()
+    scanned = len(calls)
+    assert scanned > 0
+    await dispatcher.capabilities_payload()
+    assert len(calls) == scanned
+
+    monkeypatch.setattr("faraday_agent_dispatcher.dispatcher.CAPABILITIES_CACHE_SECONDS", -1)
+    await dispatcher.capabilities_payload()
+    assert len(calls) == 2 * scanned
+
+
+@pytest.mark.asyncio
+async def test_reconnect_cancels_previous_capabilities_task(dispatcher, monkeypatch):
+    import asyncio
+
+    started = []
+
+    async def slow_send(self):
+        started.append(asyncio.current_task())
+        await asyncio.sleep(60)
+
+    async def emit(self, event, data=None, **kwargs):
+        pass
+
+    async def refresh():
+        pass
+
+    monkeypatch.setattr(DispatcherNamespace, "send_capabilities", slow_send)
+    monkeypatch.setattr(DispatcherNamespace, "emit", emit)
+    monkeypatch.setattr(dispatcher, "refresh_websocket_token", refresh)
+    namespace = DispatcherNamespace(dispatcher=dispatcher, namespace="/dispatcher")
+
+    await namespace.on_connect()
+    first = dispatcher.capabilities_task
+    await namespace.on_connect()
+    second = dispatcher.capabilities_task
+    await asyncio.sleep(0)
+    assert first is not second
+    assert first.cancelled()
+    second.cancel()
 
 
 def test_manifests_payloads(dispatcher, monkeypatch):

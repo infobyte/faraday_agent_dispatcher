@@ -27,8 +27,9 @@ from typing import Dict, Optional
 from faraday_agent_dispatcher import config
 from faraday_agent_dispatcher.config import Sections
 from faraday_agent_dispatcher.config_store import ConfigStore, persist_config
-from faraday_agent_dispatcher.executor import Executor
+from faraday_agent_dispatcher.executor import INVALID_NAME_CHARACTERS, Executor
 from faraday_agent_dispatcher.logger import get_logger
+from faraday_agent_dispatcher.utils.control_values_utils import parse_bool
 from faraday_agent_dispatcher.utils.metadata_utils import check_commands, check_metadata, executor_metadata
 
 logger = get_logger()
@@ -52,7 +53,8 @@ class ExecutorRegistry:
 
     @property
     def remote_config_enabled(self) -> bool:
-        return bool(config.instance.get(Sections.AGENT, {}).get("remote_config", True))
+        # Opt-in: before this, Faraday could only run the executors configured locally
+        return parse_bool("remote_config", config.instance.get(Sections.AGENT, {}).get("remote_config", False))
 
     @staticmethod
     def _executors_config() -> Dict:
@@ -100,6 +102,9 @@ class ExecutorRegistry:
     async def _create(self, executors: Dict, name: str, request: Dict) -> str:
         if name in executors:
             raise ExecutorConfigError(f"Executor {name} already exists")
+        invalid_characters = [character for character in INVALID_NAME_CHARACTERS if character in name]
+        if invalid_characters:
+            raise ExecutorConfigError(f"Executor names can't contain {' '.join(invalid_characters)}")
         if "cmd" in request:
             raise ExecutorConfigError("Custom command executors can only be configured locally, with the wizard")
         repo_name = request.get("repo_name")
