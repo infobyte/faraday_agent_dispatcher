@@ -48,7 +48,6 @@ class Wizard:
     SPECIAL_CHARACTER = [",", "/", "\\"]
 
     def __init__(self, config_filepath: Path = None, store: ConfigStore = None):
-        self.config_filepath = config_filepath
         self.store = store or YamlStore(config_filepath)
 
         try:

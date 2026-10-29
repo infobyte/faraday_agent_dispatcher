@@ -34,6 +34,11 @@ from faraday_agent_dispatcher.logger import get_logger
 logger = get_logger()
 
 
+def _dumps(value) -> str:
+    # yaml loads unquoted values like 2024-01-01 as dates, store them as text
+    return json.dumps(value, default=str)
+
+
 class ConfigStore(ABC):
     @abstractmethod
     def load(self) -> Dict:
@@ -66,9 +71,10 @@ class YamlStore(ConfigStore):
 
 class SqliteStore(ConfigStore):
     """
-    The first load of an empty database imports `import_from` (a yaml config
-    path), or the example config if that file does not exist. The yaml file is
-    never modified, so it can be used again by running without the database.
+    Loading an empty database returns `import_from` (a yaml config path), or the
+    example config if that file does not exist, without writing it: the database
+    is only written by `save` and `import_config`. The yaml file is never
+    modified, so it can be used again by running without the database.
     """
 
     SCHEMA_VERSION = 1
@@ -96,17 +102,17 @@ class SqliteStore(ConfigStore):
                 f"The database {self.path} was created by a newer dispatcher "
                 f"(schema version {version}), please upgrade the dispatcher"
             )
+        if version == self.SCHEMA_VERSION:
+            # Nothing to write, so a read-only database can still be loaded
+            return
+        # sqlite3 does not open a transaction for DDL statements, open it explicitly
+        # so a failed migration leaves the database as it was
         with conn:
+            conn.execute("BEGIN")
             if version < 1:
+                conn.execute("CREATE TABLE IF NOT EXISTS settings (section TEXT PRIMARY KEY, options TEXT NOT NULL)")
                 conn.execute(
-                    "CREATE TABLE settings ("
-                    " section TEXT NOT NULL,"
-                    " key TEXT NOT NULL,"
-                    " value TEXT,"
-                    " PRIMARY KEY (section, key))"
-                )
-                conn.execute(
-                    "CREATE TABLE executors ("
+                    "CREATE TABLE IF NOT EXISTS executors ("
                     " name TEXT PRIMARY KEY,"
                     " position INTEGER NOT NULL,"
                     " config TEXT NOT NULL,"
@@ -127,10 +133,14 @@ class SqliteStore(ConfigStore):
     def load(self) -> Dict:
         with closing(self._connect()) as conn:
             if self._is_empty(conn):
-                data = self._initial_config()
-                self._save(conn, data)
-                return data
+                return self._initial_config()
             return self._load(conn)
+
+    def import_config(self):
+        """Save the initial config into an empty database, later changes to the yaml file are ignored"""
+        with closing(self._connect()) as conn:
+            if self._is_empty(conn):
+                self._save(conn, self._initial_config())
 
     def _initial_config(self) -> Dict:
         if self.import_from and config.yaml_config_exists(self.import_from):
@@ -142,8 +152,8 @@ class SqliteStore(ConfigStore):
     @staticmethod
     def _load(conn: sqlite3.Connection) -> Dict:
         data: Dict = {}
-        for section, key, value in conn.execute("SELECT section, key, value FROM settings"):
-            data.setdefault(section, {})[key] = json.loads(value)
+        for section, options in conn.execute("SELECT section, options FROM settings"):
+            data[section] = json.loads(options)
         executors = data.setdefault(Sections.AGENT, {}).setdefault(Sections.EXECUTORS, {})
         for name, executor_config, params, varenvs in conn.execute(
             "SELECT name, config, params, varenvs FROM executors ORDER BY position"
@@ -152,7 +162,8 @@ class SqliteStore(ConfigStore):
             executor[Sections.EXECUTOR_PARAMS] = json.loads(params)
             executor[Sections.EXECUTOR_VARENVS] = json.loads(varenvs)
             executors[name] = executor
-        return data
+        # Same migrations as a yaml config, for databases imported by an older dispatcher
+        return config.update_config(data)
 
     def save(self, data: Dict):
         with closing(self._connect()) as conn:
@@ -165,10 +176,10 @@ class SqliteStore(ConfigStore):
         for section, options in data.items():
             if not isinstance(options, dict):
                 raise ValueError(f"{section} section must be a dictionary")
-            for key, value in options.items():
-                if section == Sections.AGENT and key == Sections.EXECUTORS:
-                    continue
-                settings.append((section, key, json.dumps(value)))
+            if section == Sections.AGENT:
+                # The executors have their own table
+                options = {key: value for key, value in options.items() if key != Sections.EXECUTORS}
+            settings.append((section, _dumps(options)))
         agent_executors = data.get(Sections.AGENT, {}).get(Sections.EXECUTORS) or {}
         for position, (name, executor) in enumerate(agent_executors.items()):
             executor_config = {
@@ -180,16 +191,16 @@ class SqliteStore(ConfigStore):
                 (
                     name,
                     position,
-                    json.dumps(executor_config),
-                    json.dumps(executor.get(Sections.EXECUTOR_PARAMS, {})),
-                    json.dumps(executor.get(Sections.EXECUTOR_VARENVS, {})),
+                    _dumps(executor_config),
+                    _dumps(executor.get(Sections.EXECUTOR_PARAMS, {})),
+                    _dumps(executor.get(Sections.EXECUTOR_VARENVS, {})),
                 )
             )
         # A single transaction, so a failed save leaves the previous config untouched
         with conn:
             conn.execute("DELETE FROM settings")
             conn.execute("DELETE FROM executors")
-            conn.executemany("INSERT INTO settings (section, key, value) VALUES (?, ?, ?)", settings)
+            conn.executemany("INSERT INTO settings (section, options) VALUES (?, ?)", settings)
             conn.executemany(
                 "INSERT INTO executors (name, position, config, params, varenvs) VALUES (?, ?, ?, ?, ?)",
                 executors,

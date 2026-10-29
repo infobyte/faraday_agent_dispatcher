@@ -44,11 +44,19 @@ def cli():
     pass
 
 
+def default_db_file(config_filepath) -> Path:
+    """Next to the -c file, so agents started with different config files do not share a database"""
+    if config_filepath is None:
+        return config.DB_FILENAME
+    path = Path(config_filepath)
+    return path / "dispatcher.db" if path.is_dir() else path.with_suffix(".db")
+
+
 def build_store(config_filepath, use_db: bool, db_file, logger) -> ConfigStore:
     yaml_filepath = Path(config_filepath) if config_filepath else Path(config.CONFIG_FILENAME)
     if not use_db and db_file is None:
         return YamlStore(yaml_filepath)
-    store = SqliteStore(Path(db_file) if db_file else config.DB_FILENAME, import_from=yaml_filepath)
+    store = SqliteStore(Path(db_file) if db_file else default_db_file(config_filepath), import_from=yaml_filepath)
     if config_filepath is not None and not store.is_empty():
         logger.warning(
             f"The database {store.location} already holds a configuration, "
@@ -91,6 +99,8 @@ async def main(config_file, logger, token, use_db=False, db_file=None, run_optio
         try:
             if run_options.any():
                 apply_run_options(store, run_options, config_existed=config_exists(store))
+            if isinstance(store, SqliteStore):
+                store.import_config()
             dispatcher = Dispatcher(session, store=store)
         except ValueError as ex:
             print(f"{Bcolors.FAIL}Error configuring dispatcher: " f"{Bcolors.BOLD}{str(ex)}{Bcolors.ENDC}")
