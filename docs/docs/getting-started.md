@@ -288,10 +288,13 @@ $ faraday-dispatcher run --use-db
 ```
 
 The database is created at `~/.faraday/config/dispatcher.db`, readable only by
-its owner. Use `--db-file PATH` to choose another location (it implies `--use-db`).
+its owner. With `-c`, it is created next to that file instead (`-c agent.yaml`
+uses `agent.db`), so agents started with different config files do not share it.
+Use `--db-file PATH` to choose another location (it implies `--use-db`).
 
-The first time the database is used, the yaml configuration (the `-c` file or the
-default one) is imported into it. The yaml file is not modified, so you can go
+The first time `run` uses the database, the yaml configuration (the `-c` file or
+the default one) is imported into it. `config-wizard` only writes the database
+when you save. The yaml file is not modified, so you can go
 back by running without `--use-db`. From then on, the database is the source of
 truth: a `-c` file passed along a database that already holds a configuration is
 ignored, with a warning.

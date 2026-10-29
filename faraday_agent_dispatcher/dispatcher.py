@@ -88,7 +88,6 @@ class Dispatcher:
         except ValueError as e:
             logger.error(e)
             raise e
-        self.config_path = config_path
         self.host = config.instance[Sections.SERVER]["host"]
         self.api_port = config.instance[Sections.SERVER]["api_port"]
         self.websocket_port = config.instance[Sections.SERVER]["websocket_port"]
