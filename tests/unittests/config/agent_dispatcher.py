@@ -324,6 +324,8 @@ def generate_register_options():
             "replace_data": {
                 Sections.TOKENS: {"agent": "QWE46aasdje446aasdje446aaQWE46aasdj" "e446aasdje446aaQWE46aasdje446"}
             },
+            # Without a registration token the stored agent token is used as is
+            "bad_registration_token": None,
             "logs": [
                 {
                     "levelname": "ERROR",
@@ -334,6 +336,16 @@ def generate_register_options():
                 },
             ],
             "expected_exception": SystemExit,
+        },
+        {
+            # A registration token always re-registers, replacing the stored agent token
+            "id_str": "Bad agent token, re-registered",
+            "replace_data": {
+                Sections.TOKENS: {"agent": "QWE46aasdje446aasdje446aaQWE46aasdj" "e446aasdje446aaQWE46aasdje446"}
+            },
+            "logs": [
+                {"levelname": "INFO", "msg": "Registered successfully"},
+            ],
         },
         {
             "id_str": "OK",
@@ -885,6 +897,47 @@ def generate_executor_options():
                 },
             ],
             "varenvs": {"DO_NOTHING": "True"},
+            "ws_responses": [
+                {
+                    "action": "RUN_STATUS",
+                    "executor_name": "ex1",
+                    "execution_ids": [1],
+                    "running": True,
+                    "message": "Running ex1 executor from unnamed_agent agent",
+                },
+                {
+                    "action": "RUN_STATUS",
+                    "executor_name": "ex1",
+                    "execution_ids": [1],
+                    "successful": True,
+                    "message": "Executor ex1 from unnamed_agent" " finished successfully",
+                },
+            ],
+        },
+        {
+            "id_str": "Numeric var env",
+            "data": {
+                "action": "RUN",
+                "agent_id": 1,
+                "workspaces": ["{}"],
+                "executor": "ex1",
+                "execution_ids": [1],
+                "args": {"out": "json"},
+            },
+            "logs": [
+                {"levelname": "INFO", "msg": "Running ex1 executor"},
+                {
+                    "levelname": "INFO",
+                    "msg": "Data sent to bulk create",
+                    "max_count": 0,
+                    "min_count": 0,
+                },
+                {
+                    "levelname": "INFO",
+                    "msg": "Executor ex1 finished successfully",
+                },
+            ],
+            "varenvs": {"DO_NOTHING": "True", "NUMERIC_VAR": 8080},
             "ws_responses": [
                 {
                     "action": "RUN_STATUS",

@@ -39,6 +39,7 @@ class Executor:
             self.repo_name = None
 
         self.max_size = int(config.get("max_size", 64 * 1024))
+        self.website = config.get("website", "")
         self.params = dict(config[Sections.EXECUTOR_PARAMS]) if Sections.EXECUTOR_PARAMS in config else {}
         self.varenvs = dict(config[Sections.EXECUTOR_VARENVS]) if Sections.EXECUTOR_VARENVS in config else {}
 
