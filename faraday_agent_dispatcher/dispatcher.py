@@ -198,7 +198,8 @@ class Dispatcher:
             ],
         }
         if self.registry.remote_config_enabled:
-            payload["features"] = ["remote_config"]
+            # remote_config_read: executor_config with action "read"
+            payload["features"] = ["remote_config", "remote_config_read"]
         return payload
 
     async def announce_executors(self):
@@ -208,6 +209,14 @@ class Dispatcher:
 
     async def apply_executor_config(self, request) -> dict:
         request_id = request.get("request_id") if isinstance(request, dict) else None
+        if isinstance(request, dict) and request.get("action") == "read":
+            # Changes nothing, so there is nothing to announce
+            try:
+                message, varenvs = self.registry.read(request)
+            except ExecutorConfigError as e:
+                logger.warning(f"executor_config request {request_id} rejected: {e}")
+                return {"request_id": request_id, "successful": False, "message": str(e)}
+            return {"request_id": request_id, "successful": True, "message": message, "varenvs": varenvs}
         try:
             message = await self.registry.apply(request)
         except ExecutorConfigError as e:

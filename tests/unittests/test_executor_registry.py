@@ -9,7 +9,7 @@ from faraday_agent_dispatcher.config_store import SqliteStore, YamlStore, load_c
 from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
 from faraday_agent_dispatcher.executor import Executor
 from faraday_agent_dispatcher.executor_registry import ExecutorConfigError, ExecutorRegistry
-from faraday_agent_dispatcher.utils.metadata_utils import executor_metadata
+from faraday_agent_dispatcher.utils.metadata_utils import executor_metadata, non_sensitive_environment_variables
 
 BASE_CONFIG = {
     Sections.SERVER: {
@@ -209,6 +209,91 @@ async def test_failed_save_rolls_back(registry, monkeypatch):
     assert "custom" in config.instance[Sections.AGENT][Sections.EXECUTORS]
 
 
+@pytest.fixture
+def nessus_metadata(monkeypatch):
+    """The nessus manifest, marking which environment variables are not sensitive"""
+    metadata = deepcopy(executor_metadata("nessus"))
+    metadata["environment_variables_metadata"] = [
+        {"name": "NESSUS_URL", "sensitive": False},
+        {"name": "NESSUS_USERNAME", "sensitive": True},
+        # Not declared in environment_variables, so it's never sent
+        {"name": "LD_PRELOAD", "sensitive": False},
+    ]
+    monkeypatch.setattr(
+        executor_registry, "executor_metadata", lambda name: deepcopy(metadata) if name == "nessus" else None
+    )
+    return metadata
+
+
+async def create_nessus(registry):
+    await registry.apply(
+        {
+            "action": "create",
+            "name": "n",
+            "repo_name": "nessus",
+            "varenvs": {"NESSUS_URL": "https://n", "NESSUS_USERNAME": "admin", "NESSUS_PASSWORD": "secret"},
+        }
+    )
+    config.instance[Sections.AGENT][Sections.EXECUTORS]["n"][Sections.EXECUTOR_VARENVS]["LD_PRELOAD"] = "x.so"
+
+
+@pytest.mark.asyncio
+async def test_read_only_non_sensitive_varenvs(registry, store, nessus_metadata):
+    await create_nessus(registry)
+    # NESSUS_PASSWORD has no entry, so it's sensitive
+    assert registry.read({"action": "read", "name": " n "}) == ("Executor n read", {"NESSUS_URL": "https://n"})
+
+
+@pytest.mark.asyncio
+async def test_read_without_sensitivity_metadata(registry, store):
+    await create_nessus(registry)
+    assert registry.read({"action": "read", "name": "n"}) == ("Executor n read", {})
+
+
+def test_read_custom_executor(registry):
+    assert registry.read({"action": "read", "name": "custom"}) == ("Executor custom read", {})
+
+
+@pytest.mark.parametrize(
+    "request_data, error",
+    [
+        ({"action": "read", "name": "missing"}, "does not exist"),
+        ({"action": "read"}, "name is mandatory"),
+        ({"action": "update", "name": "custom"}, "Unknown action update"),
+        ("read", "Invalid executor_config request"),
+    ],
+)
+def test_read_rejected(registry, request_data, error):
+    with pytest.raises(ExecutorConfigError, match=error):
+        registry.read(request_data)
+
+
+def test_read_requires_remote_config(registry):
+    config.instance[Sections.AGENT]["remote_config"] = False
+    with pytest.raises(ExecutorConfigError, match="disabled"):
+        registry.read({"action": "read", "name": "custom"})
+
+
+@pytest.mark.parametrize(
+    "entries, expected",
+    [
+        (None, set()),
+        ("NESSUS_URL", set()),
+        ([{"name": "NESSUS_URL"}], set()),
+        ([{"name": "NESSUS_URL", "sensitive": "false"}], set()),
+        ([{"name": "NESSUS_URL", "sensitive": 0}], set()),
+        ([{"name": ["NESSUS_URL"], "sensitive": False}], set()),
+        (["NESSUS_URL", {"name": "NESSUS_URL", "sensitive": False}], {"NESSUS_URL"}),
+    ],
+    ids=repr,
+)
+def test_non_sensitive_environment_variables(entries, expected):
+    metadata = {"environment_variables": ["NESSUS_URL", "NESSUS_PASSWORD"]}
+    if entries is not None:
+        metadata["environment_variables_metadata"] = entries
+    assert non_sensitive_environment_variables(metadata) == expected
+
+
 class FakeSio:
     def __init__(self):
         self.emitted = []
@@ -234,7 +319,7 @@ def test_join_agent_payload(dispatcher):
     dispatcher.executors = dispatcher.registry.build_executors()
 
     payload = dispatcher.join_agent_payload()
-    assert payload["features"] == ["remote_config"]
+    assert payload["features"] == ["remote_config", "remote_config_read"]
     (executor,) = payload["executors"]
     # Disabled executors are announced, and no varenv value leaves the agent
     assert executor["executor_name"] == "custom"
@@ -269,6 +354,30 @@ async def test_apply_executor_config_rejected(dispatcher):
     assert status["successful"] is False
     assert status["request_id"] == "r2"
     assert "does not exist" in status["message"]
+    assert dispatcher.sio.emitted == []
+
+
+@pytest.mark.asyncio
+async def test_apply_executor_config_read(dispatcher, store, nessus_metadata):
+    await create_nessus(dispatcher.registry)
+    before = store.load()
+
+    status = await dispatcher.apply_executor_config({"request_id": "r3", "action": "read", "name": "n"})
+    assert status == {
+        "request_id": "r3",
+        "successful": True,
+        "message": "Executor n read",
+        "varenvs": {"NESSUS_URL": "https://n"},
+    }
+    # Nothing changes, so nothing is saved nor announced
+    assert store.load() == before
+    assert dispatcher.sio.emitted == []
+
+
+@pytest.mark.asyncio
+async def test_apply_executor_config_read_rejected(dispatcher):
+    status = await dispatcher.apply_executor_config({"request_id": "r4", "action": "read", "name": "missing"})
+    assert status == {"request_id": "r4", "successful": False, "message": "Executor missing does not exist"}
     assert dispatcher.sio.emitted == []
 
 
@@ -420,7 +529,7 @@ async def test_remote_config_over_socketio(store, monkeypatch):
     try:
         await dispatcher.sio.connect(f"http://127.0.0.1:{port}")
         sid, join = await next_event("join_agent")
-        assert join["features"] == ["remote_config"]
+        assert join["features"] == ["remote_config", "remote_config_read"]
         assert [e["executor_name"] for e in join["executors"]] == ["custom"]
 
         _, capabilities = await next_event("agent_capabilities")
