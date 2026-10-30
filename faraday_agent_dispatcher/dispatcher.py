@@ -23,7 +23,6 @@ import aiohttp
 import socketio
 import asyncio
 import time
-import hashlib
 from datetime import datetime
 from pathlib import Path
 from asyncio import Task
@@ -58,7 +57,6 @@ from faraday_agent_dispatcher.config import (
 )
 from faraday_agent_dispatcher.utils.metadata_utils import (
     all_manifests,
-    local_manifests,
     check_commands,
     executor_metadata,
     check_metadata,
@@ -69,8 +67,6 @@ from faraday_agent_parameters_types.utils import type_validate, get_manifests
 
 logger = logging.get_logger()
 
-# Socket.IO drops the connection on messages over 1MB by default
-MANIFESTS_CHUNK_BYTES = 256 * 1024
 # Checking every manifest's dependencies takes seconds, reconnections reuse the result
 CAPABILITIES_CACHE_SECONDS = 600
 
@@ -225,27 +221,14 @@ class Dispatcher:
             logger.warning("Could not announce the executors, they will be on the next connection", exc_info=e)
         return {"request_id": request_id, "successful": True, "message": message}
 
-    @staticmethod
-    def bundled_manifests() -> Dict[str, dict]:
-        """
-        Manifests shipped with the dispatcher, not released in the parameters types that
-        Faraday uses. Not compared with the installed parameters types: the Docker image
-        copies these manifests into it.
-        """
-        return local_manifests()
-
     async def capabilities_payload(self) -> dict:
         """
         Which executors this agent's host can run, so Faraday only offers those. Faraday
-        serves the released manifests itself (GET /_api/v3/agents/get_manifests), the
-        bundled ones are sent apart with agent_manifests.
+        serves the manifests itself (GET /_api/v3/agents/get_manifests).
         """
-        bundled = self.bundled_manifests()
         return {
             "version": __version__,
             "executors": await self.available_executors(),
-            "manifests_digest": manifests_digest(bundled),
-            "manifests_count": len(bundled),
         }
 
     async def available_executors(self) -> List[dict]:
@@ -259,34 +242,6 @@ class Dispatcher:
             self._available_executors = executors
             self._available_executors_at = now
         return self._available_executors
-
-    def manifests_payloads(self) -> List[dict]:
-        """
-        The bundled manifests split in messages below MANIFESTS_CHUNK_BYTES, Socket.IO drops
-        the connection on messages over 1MB by default. Each chunk can be stored on its own.
-        """
-        bundled = self.bundled_manifests()
-        digest = manifests_digest(bundled)
-        chunks: List[Dict[str, dict]] = [{}]
-        size = 0
-        for name in sorted(bundled):
-            manifest_size = len(json.dumps(bundled[name]))
-            if chunks[-1] and size + manifest_size > MANIFESTS_CHUNK_BYTES:
-                chunks.append({})
-                size = 0
-            chunks[-1][name] = bundled[name]
-            size += manifest_size
-        return [
-            {
-                "version": __version__,
-                "manifests_digest": digest,
-                "part": index + 1,
-                "parts": len(chunks),
-                "manifests": chunk,
-            }
-            for index, chunk in enumerate(chunks)
-            if chunk
-        ]
 
     async def register(self, registration_token=None):
         if not await self.check_connection():
@@ -785,10 +740,6 @@ class Dispatcher:
                             )
 
 
-def manifests_digest(manifests: Dict[str, dict]) -> str:
-    return hashlib.sha256(json.dumps(manifests, sort_keys=True).encode()).hexdigest()
-
-
 class DispatcherNamespace(socketio.AsyncClientNamespace):
     def __init__(self, dispatcher=None, namespace=""):
         self.dispatcher = dispatcher
@@ -807,8 +758,6 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
     async def send_capabilities(self):
         try:
             await self.emit("agent_capabilities", await self.dispatcher.capabilities_payload())
-            for payload in self.dispatcher.manifests_payloads():
-                await self.emit("agent_manifests", payload)
         except Exception as e:
             logger.warning("Could not send the agent capabilities", exc_info=e)
 

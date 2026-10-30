@@ -42,7 +42,6 @@ All the events use the `/dispatcher` Socket.IO namespace.
 |---|---|---|
 | Dispatcher → Faraday | `join_agent` | On connection, and after each executor change |
 | Dispatcher → Faraday | `agent_capabilities` | After `join_agent`, if remote config is enabled |
-| Dispatcher → Faraday | `agent_manifests` | After `agent_capabilities` |
 | Faraday → Dispatcher | `executor_config` | To change an executor |
 | Dispatcher → Faraday | `executor_config_status` | Result of each `executor_config` |
 
@@ -77,31 +76,16 @@ offer the remote wizard to agents announcing `remote_config`.
 ```json
 {
   "version": "3.9.1",
-  "executors": [{"repo_name": "nessus", "available": true}],
-  "manifests_digest": "<sha256>",
-  "manifests_count": 177
+  "executors": [{"repo_name": "nessus", "available": true}]
 }
 ```
 
-`available` is the result of the manifest's dependency checks in the agent's
-host. Faraday serves the released manifests itself
-(`GET /_api/v3/agents/get_manifests?agent_version=<version>`).
-
-### `agent_manifests`
-
-The manifests bundled with the dispatcher that are not in the released
-parameters types. They are split in several messages, below Socket.IO's default
-1MB message limit. Each message can be stored on its own:
-
-```json
-{
-  "version": "3.9.1",
-  "manifests_digest": "<sha256>",
-  "part": 1,
-  "parts": 3,
-  "manifests": {"<repo_name>": {"...": "manifest"}}
-}
-```
+`executors` lists every tool the agent knows, and `available` is the result of
+its manifest's dependency checks in the agent's host. Faraday serves the
+manifests itself (`GET /_api/v3/agents/get_manifests?agent_version=<version>`).
+The manifests bundled only with the dispatcher are not sent, so Faraday can only
+offer the tools it has a manifest for, until those manifests are released in
+the parameters types (faradaysec/cloud/faraday_agent_parameters_types#54).
 
 ### `executor_config`
 

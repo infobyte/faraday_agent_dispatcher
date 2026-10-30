@@ -282,7 +282,9 @@ async def test_capabilities_payload(dispatcher, monkeypatch):
     available = {e["repo_name"]: e["available"] for e in payload["executors"]}
     assert available["nessus"] is True
     assert not any(value for name, value in available.items() if name != "nessus")
-    assert payload["manifests_count"] == len(dispatcher.bundled_manifests())
+    # Tools known only by the dispatcher are listed too, Faraday filters by the manifests it has
+    assert "adaptive_shield" in available
+    assert set(payload) == {"version", "executors"}
 
 
 @pytest.mark.asyncio
@@ -334,35 +336,6 @@ async def test_reconnect_cancels_previous_capabilities_task(dispatcher, monkeypa
     assert first is not second
     assert first.cancelled()
     second.cancel()
-
-
-def test_manifests_payloads(dispatcher, monkeypatch):
-    monkeypatch.setattr("faraday_agent_dispatcher.dispatcher.MANIFESTS_CHUNK_BYTES", 64 * 1024)
-    bundled = dispatcher.bundled_manifests()
-    payloads = dispatcher.manifests_payloads()
-
-    assert len(payloads) > 1
-    assert [p["part"] for p in payloads] == list(range(1, len(payloads) + 1))
-    assert {p["parts"] for p in payloads} == {len(payloads)}
-    assert len({p["manifests_digest"] for p in payloads}) == 1
-    # Every bundled manifest is sent exactly once, and no message gets near Socket.IO's 1MB limit
-    merged = {}
-    for payload in payloads:
-        assert not set(merged) & set(payload["manifests"])
-        merged.update(payload["manifests"])
-        assert len(json.dumps(payload)) < 1000000
-    assert merged == bundled
-    # Released manifests are served by Faraday itself
-    assert "nessus" not in merged
-
-
-def test_bundled_manifests_ignore_installed_parameters_types(dispatcher, monkeypatch):
-    """The Docker image copies the bundled manifests into the installed parameters types"""
-    from faraday_agent_dispatcher.utils.metadata_utils import all_manifests, local_manifests
-
-    monkeypatch.setattr("faraday_agent_dispatcher.dispatcher.get_manifests", lambda version=None: all_manifests())
-    assert dispatcher.bundled_manifests() == local_manifests()
-    assert len(dispatcher.bundled_manifests()) > 0
 
 
 class RecordingNamespace(DispatcherNamespace):
@@ -453,8 +426,6 @@ async def test_remote_config_over_socketio(store, monkeypatch):
         _, capabilities = await next_event("agent_capabilities")
         available = [e["repo_name"] for e in capabilities["executors"] if e["available"]]
         assert available == ["nessus"]
-        _, manifests = await next_event("agent_manifests")
-        assert manifests["manifests_digest"] == capabilities["manifests_digest"]
 
         await server.emit(
             "executor_config",
@@ -468,6 +439,8 @@ async def test_remote_config_over_socketio(store, monkeypatch):
         _, join = await next_event("join_agent")
         assert {e["executor_name"] for e in join["executors"]} == {"custom", "n"}
         assert "n" in stored_executors(store)
+        # The dispatcher's own manifests are not sent until Faraday can store them per agent
+        assert received["agent_manifests"].empty()
     finally:
         await dispatcher.sio.disconnect()
         await runner.cleanup()
