@@ -43,6 +43,7 @@ from faraday_agent_dispatcher.executor_helper import (
     StdOutLineProcessor,
 )
 from faraday_agent_dispatcher.utils.control_values_utils import (
+    control_dispatcher_id,
     control_registration_token,
 )
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
@@ -152,13 +153,22 @@ class Dispatcher:
         websocket_token_json = await websocket_token_response.json()
         return websocket_token_json["token"]
 
-    async def register(self, registration_token=None):
+    async def register(self, registration_token=None, dispatcher_id=None):
+        """
+        With dispatcher_id, Faraday gives this dispatcher the agent created in
+        its wizard instead of a new one. It's only used to register.
+        """
         if not await self.check_connection():
             exit(1)
+
+        if self.agent_token is not None and registration_token is None and dispatcher_id is not None:
+            logger.warning("Already registered, ignoring the dispatcher id. Pass --token to register again")
 
         if self.agent_token is None or registration_token is not None:
             try:
                 control_registration_token("token", registration_token)
+                if dispatcher_id is not None:
+                    control_dispatcher_id("dispatcher id", dispatcher_id)
             except ValueError as ex:
                 print(f"{Bcolors.FAIL}{ex.args[0]}")
                 logger.error(ex.args[0])
@@ -172,20 +182,30 @@ class Dispatcher:
             )
             logger.info(f"token_registration_url: {token_registration_url}")
             try:
+                registration = {
+                    "token": registration_token,
+                    "name": self.agent_name,
+                    "description": self.description,
+                }
+                if dispatcher_id is not None:
+                    registration["dispatcher_id"] = dispatcher_id
                 token_response = await self.session.post(
                     token_registration_url,
-                    json={
-                        "token": registration_token,
-                        "name": self.agent_name,
-                        "description": self.description,
-                    },
+                    json=registration,
+                    # The 400 body explains why the registration was rejected
+                    raise_for_status=False,
                     **self.api_kwargs,
                 )
+                if token_response.status == 400:
+                    await self.registration_rejected(token_response)
+                    exit(1)
+                token_response.raise_for_status()
                 token = await token_response.json()
                 self.agent_token = token["token"]
                 if Sections.TOKENS not in config.instance:
                     config.instance[Sections.TOKENS] = {}
                 config.instance[Sections.TOKENS]["agent"] = self.agent_token
+                self.keep_registered_agent(token)
                 persist_config(self.store)
             except ClientResponseError as e:
                 if e.status == 404:
@@ -226,6 +246,32 @@ class Dispatcher:
             self.agent_token = None
             logger.debug(msg="Exception raised", exc_info=e)
             exit(1)
+
+    def keep_registered_agent(self, agent: dict):
+        """A claimed agent keeps the name and description given in Faraday's wizard"""
+        name = agent.get("name")
+        if isinstance(name, str) and name.strip():
+            self.agent_name = config.instance[Sections.AGENT]["agent_name"] = name
+        description = agent.get("description")
+        if isinstance(description, str):
+            self.description = config.instance[Sections.AGENT]["description"] = description
+
+    @staticmethod
+    async def registration_rejected(response):
+        try:
+            body = await response.json(content_type=None)
+        except (ValueError, aiohttp.ClientError):
+            body = None
+        if not isinstance(body, dict):
+            body = {}
+        message = body.get("message") or "Faraday rejected the registration"
+        if body.get("code") == "unknown_dispatcher_id":
+            message = (
+                f"{message}. A dispatcher id can only be used once, "
+                "generate a new command with Faraday's agent wizard"
+            )
+        print(f"{Bcolors.FAIL}{message}{Bcolors.ENDC}")
+        logger.error(message)
 
     async def connect(self):
         if not self.websocket_token:

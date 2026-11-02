@@ -14,6 +14,7 @@ from faraday_agent_dispatcher import config
 from faraday_agent_dispatcher.cli.utils.model_load import url_setting
 from faraday_agent_dispatcher.config import Sections
 from faraday_agent_dispatcher.config_store import ConfigStore, load_config, persist_config
+from faraday_agent_dispatcher.utils.control_values_utils import control_dispatcher_id
 
 
 @dataclass
@@ -34,6 +35,16 @@ def validate_url(ctx, param, value):
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise click.BadParameter(f"must be an http(s) URL, like https://faraday.example.com, got {value}")
+    return value
+
+
+def validate_dispatcher_id(ctx, param, value):
+    if value is None:
+        return value
+    try:
+        control_dispatcher_id("dispatcher id", value)
+    except ValueError as e:
+        raise click.BadParameter(str(e))
     return value
 
 

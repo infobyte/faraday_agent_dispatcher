@@ -271,10 +271,21 @@ without them.
 | `--name` | `FARADAY_AGENT_NAME` | Agent name used when registering. Defaults to the hostname for a new configuration |
 | `--ssl-cert` | `FARADAY_SSL_CERT` | CA certificate to verify the Faraday server |
 | `--ssl-ignore` / `--no-ssl-ignore` | `FARADAY_SSL_IGNORE` | Skip the Faraday server certificate verification |
+| `--dispatcher-id` | `FARADAY_DISPATCHER_ID` | Id shown by Faraday's agent wizard (22 characters). On registration, the agent created in the wizard is claimed, with its name and description. It's single-use and not saved |
 
 ???+ note
     The registration token (`--token`) has no environment variable: Faraday rotates
     it, so it is only valid for the first run. For containers, use `FARADAY_AGENT_TOKEN`.
+
+When the agent is created with Faraday's wizard, the wizard shows the command to
+run, with the registration token and the agent's `--dispatcher-id`:
+
+```shell
+$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN} --dispatcher-id={ID} --remote-config
+```
+
+If Faraday answers that the id is unknown or already used, generate a new
+command with the wizard.
 
 ### Storing the configuration in a database
 

@@ -6,6 +6,7 @@ from typing import Dict
 
 import pytest
 import random
+import secrets
 import pathlib
 from aiohttp import web
 from aiohttp.web_request import Request
@@ -33,6 +34,10 @@ class FaradayTestConfig:
         self.registration_token = f"{random.randint(0, 999999):06}"
         self.agent_token = fuzzy_string(64)
         self.agent_id = random.randint(1, 1000)
+        # The pending agent created by Faraday's wizard
+        self.dispatcher_id = secrets.token_urlsafe(16)
+        self.pending_agent = {"name": "ui-agent", "description": "Created in the wizard"}
+        self.registrations = []
         self.websocket_port = random.randint(1025, 65535)
         self.is_ssl = is_ssl
         self.ssl_cert_path = Path(__file__).parent.parent / "data"
@@ -102,6 +107,7 @@ def get_agent_registration(test_config: FaradayTestConfig):
     async def agent_registration(request: Request):
         data = await request.text()
         data = json.loads(data)
+        test_config.registrations.append(data)
         if "token" not in data or data["token"] != test_config.registration_token:
             return web.HTTPUnauthorized()
         response_dict = {
@@ -109,6 +115,13 @@ def get_agent_registration(test_config: FaradayTestConfig):
             "token": test_config.agent_token,
             "id": test_config.agent_id,
         }
+        if "dispatcher_id" in data:
+            if data["dispatcher_id"] != test_config.dispatcher_id:
+                return web.json_response(
+                    {"message": "Unknown or already used dispatcher id", "code": "unknown_dispatcher_id"},
+                    status=400,
+                )
+            response_dict.update(test_config.pending_agent)
         return web.HTTPCreated(
             text=json.dumps(response_dict),
             headers={"content-type": "application/json"},
