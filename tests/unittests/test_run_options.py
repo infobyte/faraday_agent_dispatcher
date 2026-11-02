@@ -276,10 +276,23 @@ async def test_register_unknown_dispatcher_id(test_config: FaradayTestConfig, tm
 
 
 @pytest.mark.asyncio
+async def test_register_with_null_description(test_config: FaradayTestConfig, tmp_path):  # noqa F811
+    store = registration_store(test_config, tmp_path)
+    saved = store.load()
+    saved[Sections.AGENT]["description"] = None
+    store.save(saved)
+    dispatcher = Dispatcher(test_config.client.session, store=store)
+    await dispatcher.register(test_config.registration_token)
+
+    assert test_config.registrations[-1]["description"] == ""
+    assert store.load()[Sections.TOKENS]["agent"] == test_config.agent_token
+
+
+@pytest.mark.asyncio
 async def test_register_validation_error(test_config: FaradayTestConfig, tmp_path, capsys):  # noqa F811
     store = registration_store(test_config, tmp_path)
     dispatcher = Dispatcher(test_config.client.session, store=store)
-    # agent.description: null passes control_config, but Faraday's schema rejects it
+    # Any field Faraday's schema rejects
     dispatcher.description = None
     with pytest.raises(SystemExit):
         await dispatcher.register(test_config.registration_token)

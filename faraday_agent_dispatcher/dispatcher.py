@@ -87,7 +87,8 @@ class Dispatcher:
             config.instance[Sections.TOKENS].get("agent") if Sections.TOKENS in config.instance else None
         )
         self.agent_name = config.instance[Sections.AGENT]["agent_name"]
-        self.description = config.instance[Sections.AGENT].get("description", "")
+        # control_config accepts a null description, Faraday's registration doesn't
+        self.description = config.instance[Sections.AGENT].get("description") or ""
         self.session = session
         self.websocket = None
         self.websocket_token = None
