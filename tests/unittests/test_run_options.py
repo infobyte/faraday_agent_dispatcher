@@ -276,11 +276,19 @@ async def test_register_unknown_dispatcher_id(test_config: FaradayTestConfig, tm
 
 
 @pytest.mark.asyncio
-async def test_register_rejects_bad_dispatcher_id_locally(test_config: FaradayTestConfig, tmp_path):  # noqa F811
+async def test_register_rejects_bad_dispatcher_id_locally(
+    test_config: FaradayTestConfig, tmp_path, monkeypatch, capsys  # noqa F811
+):
     store = registration_store(test_config, tmp_path)
     dispatcher = Dispatcher(test_config.client.session, store=store)
+
+    async def no_connection():
+        raise AssertionError("the dispatcher id is checked before any request")
+
+    monkeypatch.setattr(dispatcher, "check_connection", no_connection)
     with pytest.raises(SystemExit):
         await dispatcher.register(test_config.registration_token, "bad id")
+    assert "dispatcher id must be the 22 characters id" in capsys.readouterr().out
     assert test_config.registrations == []
 
 

@@ -158,17 +158,25 @@ class Dispatcher:
         With dispatcher_id, Faraday gives this dispatcher the agent created in
         its wizard instead of a new one. It's only used to register.
         """
+        registering = self.agent_token is None or registration_token is not None
+        if registering and dispatcher_id is not None:
+            # Before any request, so a bad id isn't hidden by a connection error
+            try:
+                control_dispatcher_id("dispatcher id", dispatcher_id)
+            except ValueError as ex:
+                print(f"{Bcolors.FAIL}{ex.args[0]}")
+                logger.error(ex.args[0])
+                exit(1)
+
         if not await self.check_connection():
             exit(1)
 
-        if self.agent_token is not None and registration_token is None and dispatcher_id is not None:
+        if not registering and dispatcher_id is not None:
             logger.warning("Already registered, ignoring the dispatcher id. Pass --token to register again")
 
-        if self.agent_token is None or registration_token is not None:
+        if registering:
             try:
                 control_registration_token("token", registration_token)
-                if dispatcher_id is not None:
-                    control_dispatcher_id("dispatcher id", dispatcher_id)
             except ValueError as ex:
                 print(f"{Bcolors.FAIL}{ex.args[0]}")
                 logger.error(ex.args[0])

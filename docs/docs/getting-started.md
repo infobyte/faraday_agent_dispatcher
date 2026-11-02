@@ -281,7 +281,7 @@ When the agent is created with Faraday's wizard, the wizard shows the command to
 run, with the registration token and the agent's `--dispatcher-id`:
 
 ```shell
-$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN} --dispatcher-id={ID} --remote-config
+$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN} --dispatcher-id={ID}
 ```
 
 If Faraday answers that the id is unknown or already used, generate a new
