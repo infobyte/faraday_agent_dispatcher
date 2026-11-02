@@ -276,6 +276,22 @@ async def test_register_unknown_dispatcher_id(test_config: FaradayTestConfig, tm
 
 
 @pytest.mark.asyncio
+async def test_register_validation_error(test_config: FaradayTestConfig, tmp_path, capsys):  # noqa F811
+    store = registration_store(test_config, tmp_path)
+    dispatcher = Dispatcher(test_config.client.session, store=store)
+    # agent.description: null passes control_config, but Faraday's schema rejects it
+    dispatcher.description = None
+    with pytest.raises(SystemExit):
+        await dispatcher.register(test_config.registration_token)
+
+    output = capsys.readouterr().out
+    assert "Faraday rejected the registration" in output
+    assert "Field may not be null." in output
+    assert "generate a new command" not in output
+    assert Sections.TOKENS not in store.load()
+
+
+@pytest.mark.asyncio
 async def test_register_rejects_bad_dispatcher_id_locally(
     test_config: FaradayTestConfig, tmp_path, monkeypatch, capsys  # noqa F811
 ):

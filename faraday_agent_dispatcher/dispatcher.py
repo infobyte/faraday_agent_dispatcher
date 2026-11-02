@@ -272,7 +272,12 @@ class Dispatcher:
             body = None
         if not isinstance(body, dict):
             body = {}
-        message = body.get("message") or "Faraday rejected the registration"
+        message = body.get("message")
+        if not message:
+            message = "Faraday rejected the registration"
+            # Faraday's schema validation errors, e.g. {"messages": {"json": {"name": [...]}}}
+            if body.get("messages"):
+                message = f"{message}: {body['messages']}"
         if body.get("code") == "unknown_dispatcher_id":
             message = (
                 f"{message}. A dispatcher id can only be used once, "

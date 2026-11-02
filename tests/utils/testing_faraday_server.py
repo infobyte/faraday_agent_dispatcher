@@ -110,6 +110,9 @@ def get_agent_registration(test_config: FaradayTestConfig):
         test_config.registrations.append(data)
         if "token" not in data or data["token"] != test_config.registration_token:
             return web.HTTPUnauthorized()
+        if "description" in data and data["description"] is None:
+            # Like Faraday's webargs error handler
+            return web.json_response({"messages": {"json": {"description": ["Field may not be null."]}}}, status=400)
         response_dict = {
             "name": data["name"],
             "token": test_config.agent_token,
