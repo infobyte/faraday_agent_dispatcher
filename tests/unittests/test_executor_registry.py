@@ -245,7 +245,13 @@ async def test_read_only_non_sensitive_varenvs(registry, store, nessus_metadata)
 
 
 @pytest.mark.asyncio
-async def test_read_without_sensitivity_metadata(registry, store):
+async def test_read_without_sensitivity_metadata(registry, store, monkeypatch):
+    # Without the field, whatever the installed manifest says
+    metadata = deepcopy(executor_metadata("nessus"))
+    metadata.pop("environment_variables_metadata", None)
+    monkeypatch.setattr(
+        executor_registry, "executor_metadata", lambda name: deepcopy(metadata) if name == "nessus" else None
+    )
     await create_nessus(registry)
     assert registry.read({"action": "read", "name": "n"}) == ("Executor n read", {})
 
