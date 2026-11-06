@@ -251,6 +251,31 @@ $ faraday-dispatcher run --token={TOKEN}
     $ faraday-dispatcher run
     ```
 
+### Start the agent without the wizard
+
+The server settings can be passed to `run` directly, so the agent can be started
+without running the config wizard first:
+
+```shell
+$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN}
+```
+
+If there is no configuration yet, a new one is created and the agent is named
+after the hostname. The options are saved, so afterwards you can run it
+without them.
+
+| Option | Environment variable | Description |
+|---|---|---|
+| `--url` | `FARADAY_URL` | Faraday server URL, such as `https://faraday.example.com:5985/base_route`. Sets the host, ports, ssl and base route |
+| `--agent-token` | `FARADAY_AGENT_TOKEN` | Token of an agent already created in Faraday (64 characters). The agent does not register |
+| `--name` | `FARADAY_AGENT_NAME` | Agent name used when registering. Defaults to the hostname for a new configuration |
+| `--ssl-cert` | `FARADAY_SSL_CERT` | CA certificate to verify the Faraday server |
+| `--ssl-ignore` / `--no-ssl-ignore` | `FARADAY_SSL_IGNORE` | Skip the Faraday server certificate verification |
+
+???+ note
+    The registration token (`--token`) has no environment variable: Faraday rotates
+    it, so it is only valid for the first run. For containers, use `FARADAY_AGENT_TOKEN`.
+
 ### Storing the configuration in a database
 
 By default the configuration is stored in `~/.faraday/config/dispatcher.yaml`
