@@ -14,6 +14,7 @@ from faraday_agent_dispatcher import config
 from faraday_agent_dispatcher.cli.utils.model_load import url_setting
 from faraday_agent_dispatcher.config import Sections
 from faraday_agent_dispatcher.config_store import ConfigStore, load_config, persist_config
+from faraday_agent_dispatcher.utils.control_values_utils import control_dispatcher_id
 
 
 @dataclass
@@ -23,6 +24,7 @@ class RunOptions:
     name: Optional[str] = None
     ssl_cert: Optional[str] = None
     ssl_ignore: Optional[bool] = None
+    remote_config: Optional[bool] = None
 
     def any(self) -> bool:
         return any(value is not None for value in vars(self).values())
@@ -34,6 +36,16 @@ def validate_url(ctx, param, value):
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise click.BadParameter(f"must be an http(s) URL, like https://faraday.example.com, got {value}")
+    return value
+
+
+def validate_dispatcher_id(ctx, param, value):
+    if value is None:
+        return value
+    try:
+        control_dispatcher_id("dispatcher id", value)
+    except ValueError as e:
+        raise click.BadParameter(str(e))
     return value
 
 
@@ -68,6 +80,8 @@ def apply_run_options(store: ConfigStore, options: RunOptions, config_existed: b
         server["ssl_ignore"] = options.ssl_ignore
     if options.agent_token is not None:
         config.instance.setdefault(Sections.TOKENS, {})["agent"] = options.agent_token
+    if options.remote_config is not None:
+        agent["remote_config"] = options.remote_config
     if options.name is not None:
         agent["agent_name"] = options.name
     elif not config_existed:

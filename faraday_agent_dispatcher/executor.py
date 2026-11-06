@@ -9,12 +9,16 @@ from faraday_agent_dispatcher.utils.metadata_utils import (
 from faraday_agent_dispatcher.utils.control_values_utils import (
     control_int,
     control_str,
+    parse_bool,
     ParamsSchema,
 )
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 from faraday_agent_dispatcher.logger import get_logger
 
 logger = get_logger()
+
+# Characters the config wizard does not accept in executor names
+INVALID_NAME_CHARACTERS = [",", "/", "\\"]
 
 
 class Executor:
@@ -40,6 +44,7 @@ class Executor:
 
         self.max_size = int(config.get("max_size", 64 * 1024))
         self.website = config.get("website", "")
+        self.enabled = parse_bool("enabled", config.get("enabled", True))
         self.params = dict(config[Sections.EXECUTOR_PARAMS]) if Sections.EXECUTOR_PARAMS in config else {}
         self.varenvs = dict(config[Sections.EXECUTOR_VARENVS]) if Sections.EXECUTOR_VARENVS in config else {}
 

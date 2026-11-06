@@ -19,6 +19,7 @@ nav:
     - Technical:
           - Architecture: technical/arch.md
           - Agents: technical/agents.md
+          - Managing executors from Faraday: technical/remote-config.md
     - Misc:
           - Docker: misc/docker.md
 markdown_extensions:

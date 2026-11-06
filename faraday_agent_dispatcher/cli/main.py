@@ -30,7 +30,12 @@ from faraday_agent_dispatcher.cli.wizard import Wizard, DEFAULT_PAGE_SIZE
 from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
 from faraday_agent_dispatcher import config, __version__
 from faraday_agent_dispatcher.config_store import ConfigStore, SqliteStore, YamlStore
-from faraday_agent_dispatcher.cli.utils.run_options import RunOptions, apply_run_options, validate_url
+from faraday_agent_dispatcher.cli.utils.run_options import (
+    RunOptions,
+    apply_run_options,
+    validate_dispatcher_id,
+    validate_url,
+)
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 import faraday_agent_dispatcher.logger as logging
 from pathlib import Path
@@ -91,7 +96,9 @@ def process_config_file(config_filepath, use_db: bool, db_file, logger, bootstra
     return store
 
 
-async def main(config_file, logger, token, use_db=False, db_file=None, run_options: RunOptions = None):
+async def main(
+    config_file, logger, token, use_db=False, db_file=None, run_options: RunOptions = None, dispatcher_id=None
+):
     run_options = run_options or RunOptions()
     store = process_config_file(config_file, use_db, db_file, logger, bootstrap=run_options.url is not None)
 
@@ -114,7 +121,7 @@ async def main(config_file, logger, token, use_db=False, db_file=None, run_optio
                 lambda: asyncio.ensure_future(dispatcher.close(signame)),
             )
 
-        await dispatcher.register(token)
+        await dispatcher.register(token, dispatcher_id)
         namespace = DispatcherNamespace(namespace="/dispatcher")
         namespace.dispatcher = dispatcher
         dispatcher.sio.register_namespace(namespace)
@@ -175,6 +182,20 @@ async def main(config_file, logger, token, use_db=False, db_file=None, run_optio
     help="Skip the Faraday server certificate verification [env: FARADAY_SSL_IGNORE]",
 )
 @click.option(
+    "--remote-config/--no-remote-config",
+    envvar="FARADAY_REMOTE_CONFIG",
+    default=None,
+    help="Let Faraday create, update and delete this agent's executors, disabled by default "
+    "[env: FARADAY_REMOTE_CONFIG]",
+)
+@click.option(
+    "--dispatcher-id",
+    envvar="FARADAY_DISPATCHER_ID",
+    callback=validate_dispatcher_id,
+    help="Id shown by Faraday's agent wizard, so the registration (--token) claims the agent created there. "
+    "It's not saved [env: FARADAY_DISPATCHER_ID]",
+)
+@click.option(
     "--use-db",
     is_flag=True,
     default=False,
@@ -198,13 +219,22 @@ def run(
     name=None,
     ssl_cert=None,
     ssl_ignore=None,
+    remote_config=None,
+    dispatcher_id=None,
     use_db=False,
     db_file=None,
 ):
     logger = setting_logger(debug, log_level, logdir)
-    run_options = RunOptions(url=url, agent_token=agent_token, name=name, ssl_cert=ssl_cert, ssl_ignore=ssl_ignore)
+    run_options = RunOptions(
+        url=url,
+        agent_token=agent_token,
+        name=name,
+        ssl_cert=ssl_cert,
+        ssl_ignore=ssl_ignore,
+        remote_config=remote_config,
+    )
     try:
-        exit_code = asyncio.run(main(config_file, logger, token, use_db, db_file, run_options))
+        exit_code = asyncio.run(main(config_file, logger, token, use_db, db_file, run_options, dispatcher_id))
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as e:
