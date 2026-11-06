@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Union
+from typing import Set, Union
 
 import faraday_agent_dispatcher.logger as logging
 from faraday_agent_parameters_types.utils import get_manifests
@@ -68,6 +68,26 @@ def executor_metadata(executor_name: str) -> dict:
     if metadata is None:
         metadata = local_manifests().get(executor_name)
     return metadata
+
+
+def non_sensitive_environment_variables(metadata: dict) -> Set[str]:
+    """
+    Only the variables with an explicit "sensitive": false in the manifest's
+    environment_variables_metadata, and declared in environment_variables too.
+    Everything else is sensitive: a missing metadata, entry or flag.
+    """
+    declared = {name for name in metadata.get("environment_variables") or [] if isinstance(name, str)}
+    entries = metadata.get("environment_variables_metadata")
+    if not isinstance(entries, list):
+        return set()
+    return {
+        entry["name"]
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("sensitive") is False
+        and isinstance(entry.get("name"), str)
+        and entry["name"] in declared
+    }
 
 
 def check_metadata(metadata) -> bool:

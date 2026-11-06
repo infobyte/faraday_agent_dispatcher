@@ -26,8 +26,10 @@ does not isolate yet.
   from Faraday. Custom command executors can only be configured with the wizard.
 - Only the environment variables declared by the executor's manifest are
   accepted. On a custom command executor, Faraday can only change `enabled`.
-- Environment variable values are never sent back to Faraday. Faraday only
-  receives their names.
+- Faraday only receives the names of the environment variables, except for the
+  ones the executor's manifest explicitly marks as not sensitive
+  (`"sensitive": false` in `environment_variables_metadata`), whose values it can
+  read. A variable without that mark is sensitive.
 - Creating an executor runs its dependency checks, and fails if the tool is not
   installed in the agent's host.
 - A disabled executor is still announced to Faraday (Faraday deletes the
@@ -42,7 +44,7 @@ All the events use the `/dispatcher` Socket.IO namespace.
 |---|---|---|
 | Dispatcher → Faraday | `join_agent` | On connection, and after each executor change |
 | Dispatcher → Faraday | `agent_capabilities` | After `join_agent`, if remote config is enabled |
-| Faraday → Dispatcher | `executor_config` | To change an executor |
+| Faraday → Dispatcher | `executor_config` | To change an executor, or read its non-sensitive variables |
 | Dispatcher → Faraday | `executor_config_status` | Result of each `executor_config` |
 
 ### `join_agent`
@@ -53,7 +55,7 @@ The existing payload, with these additions:
 {
   "action": "JOIN_AGENT",
   "token": "<websocket token>",
-  "features": ["remote_config"],
+  "features": ["remote_config", "remote_config_read"],
   "executors": [
     {
       "executor_name": "nessus_prod",
@@ -69,7 +71,8 @@ The existing payload, with these additions:
 ```
 
 `features` is only present when remote config is enabled. Faraday should only
-offer the remote wizard to agents announcing `remote_config`.
+offer the remote wizard to agents announcing `remote_config`, and only send a
+`read` to agents announcing `remote_config_read`.
 
 ### `agent_capabilities`
 
@@ -95,6 +98,7 @@ the parameters types (faradaysec/cloud/faraday_agent_parameters_types#54).
 {"request_id": "<id>", "action": "update", "name": "nessus_prod",
  "varenvs": {"NESSUS_PASSWORD": "new", "NESSUS_USERNAME": null}, "enabled": false}
 {"request_id": "<id>", "action": "delete", "name": "nessus_prod"}
+{"request_id": "<id>", "action": "read", "name": "burp_prod"}
 ```
 
 On `update`, the given `varenvs` are merged with the current ones and a `null`
@@ -106,4 +110,16 @@ value removes the variable.
 {"request_id": "<id>", "successful": false, "message": "Missing dependencies for nessus in this agent's host"}
 ```
 
-On success, a new `join_agent` with the updated executors follows.
+On success, a new `join_agent` with the updated executors follows, except after
+a `read`, which changes nothing. A successful `read` adds the values of the
+executor's non-sensitive environment variables:
+
+```json
+{"request_id": "<id>", "successful": true, "message": "Executor burp_prod read",
+ "varenvs": {"BURP_HOST": "https://burp:1337"}}
+```
+
+`varenvs` only holds the variables listed in the manifest's
+`environment_variables` with an explicit `"sensitive": false` in its
+`environment_variables_metadata`. A manifest without that field, and a custom
+command executor, return no variables.

@@ -22,7 +22,7 @@ applied to the in-memory executors.
 
 import asyncio
 from copy import deepcopy
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from faraday_agent_dispatcher import config
 from faraday_agent_dispatcher.config import Sections
@@ -30,7 +30,12 @@ from faraday_agent_dispatcher.config_store import ConfigStore, persist_config
 from faraday_agent_dispatcher.executor import INVALID_NAME_CHARACTERS, Executor
 from faraday_agent_dispatcher.logger import get_logger
 from faraday_agent_dispatcher.utils.control_values_utils import parse_bool
-from faraday_agent_dispatcher.utils.metadata_utils import check_commands, check_metadata, executor_metadata
+from faraday_agent_dispatcher.utils.metadata_utils import (
+    check_commands,
+    check_metadata,
+    executor_metadata,
+    non_sensitive_environment_variables,
+)
 
 logger = get_logger()
 
@@ -45,7 +50,7 @@ class ExecutorConfigError(ValueError):
 
 
 class ExecutorRegistry:
-    ACTIONS = ("create", "update", "delete")
+    ACTIONS = ("create", "update", "delete", "read")
 
     def __init__(self, store: ConfigStore):
         self.store = store
@@ -66,19 +71,39 @@ class ExecutorRegistry:
     def build_executors(self) -> Dict[str, Executor]:
         return {name: Executor(name, data) for name, data in self._executors_config().items()}
 
-    async def apply(self, request: Dict) -> str:
-        """Apply a request and persist it, returning a message for Faraday"""
+    def _check_request(self, request: Dict, actions: Tuple[str, ...]) -> Tuple[str, str]:
+        """The request's action and executor name"""
         if not self.remote_config_enabled:
             raise ExecutorConfigError("Remote configuration is disabled in this agent")
         if not isinstance(request, dict):
             raise ExecutorConfigError("Invalid executor_config request")
         action = request.get("action")
-        if action not in self.ACTIONS:
+        if action not in actions:
             raise ExecutorConfigError(f"Unknown action {action}, expected one of {', '.join(self.ACTIONS)}")
         name = request.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ExecutorConfigError("Executor name is mandatory")
-        name = name.strip()
+        return action, name.strip()
+
+    def read(self, request: Dict) -> Tuple[str, Dict]:
+        """
+        The values of the executor's non-sensitive environment variables, the
+        ones its manifest explicitly marks as such. Nothing is changed.
+        """
+        _, name = self._check_request(request, ("read",))
+        executors = self._executors_config()
+        if name not in executors:
+            raise ExecutorConfigError(f"Executor {name} does not exist")
+        executor_data = executors[name]
+        # Custom command executors have no manifest, so all their variables are sensitive
+        metadata = executor_metadata(executor_data.get("repo_name")) if executor_data.get("repo_executor") else None
+        allowed = non_sensitive_environment_variables(metadata) if metadata else set()
+        varenvs = executor_data.get(Sections.EXECUTOR_VARENVS) or {}
+        return f"Executor {name} read", {key: value for key, value in varenvs.items() if key in allowed}
+
+    async def apply(self, request: Dict) -> str:
+        """Apply a request and persist it, returning a message for Faraday"""
+        action, name = self._check_request(request, ("create", "update", "delete"))
 
         async with self._lock:
             executors = self._executors_config()
