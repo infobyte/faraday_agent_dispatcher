@@ -182,6 +182,13 @@ async def main(
     help="Skip the Faraday server certificate verification [env: FARADAY_SSL_IGNORE]",
 )
 @click.option(
+    "--remote-config/--no-remote-config",
+    envvar="FARADAY_REMOTE_CONFIG",
+    default=None,
+    help="Let Faraday create, update and delete this agent's executors, disabled by default "
+    "[env: FARADAY_REMOTE_CONFIG]",
+)
+@click.option(
     "--dispatcher-id",
     envvar="FARADAY_DISPATCHER_ID",
     callback=validate_dispatcher_id,
@@ -212,12 +219,20 @@ def run(
     name=None,
     ssl_cert=None,
     ssl_ignore=None,
+    remote_config=None,
     dispatcher_id=None,
     use_db=False,
     db_file=None,
 ):
     logger = setting_logger(debug, log_level, logdir)
-    run_options = RunOptions(url=url, agent_token=agent_token, name=name, ssl_cert=ssl_cert, ssl_ignore=ssl_ignore)
+    run_options = RunOptions(
+        url=url,
+        agent_token=agent_token,
+        name=name,
+        ssl_cert=ssl_cert,
+        ssl_ignore=ssl_ignore,
+        remote_config=remote_config,
+    )
     try:
         exit_code = asyncio.run(main(config_file, logger, token, use_db, db_file, run_options, dispatcher_id))
     except KeyboardInterrupt:

@@ -46,6 +46,14 @@ def control_bool(field_name, value):
         raise ValueError(f"Trying to parse {field_name} with value {value} and should be a " f"bool")
 
 
+def parse_bool(field_name, value) -> bool:
+    """The values control_bool accepts, so a quoted "false" is not taken as True"""
+    if isinstance(value, bool):
+        return value
+    control_bool(field_name, value)
+    return str(value).lower() in ["true", "t"]
+
+
 def control_registration_token(field_name: str, value: str):
     if value is None:
         raise ValueError("No connected before, provide a token. For more " "help see `faraday-dispatcher run --help`")
@@ -105,6 +113,7 @@ class ExecutorSchema(schema.Schema):
     repo_name = fields.String()
     cmd = fields.String()
     website = fields.String()
+    enabled = fields.Boolean()
     varenvs = fields.Dict(required=True)
     params = ParamsField(required=True)
 

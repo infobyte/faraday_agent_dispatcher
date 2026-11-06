@@ -378,6 +378,8 @@ def control_config():
                     raise ValueError(f"{option} option missing in {section} section of " f"the config file")
             value = instance[section][option] if option in instance[section] else None
             __control_dict[section][option](option, value)
+    if "remote_config" in instance.get(Sections.AGENT, {}):
+        control_bool("remote_config", instance[Sections.AGENT]["remote_config"])
 
 
 @lru_cache(maxsize=None)
