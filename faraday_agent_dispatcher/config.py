@@ -54,6 +54,8 @@ if not CONFIG_PATH.exists():
 
 CONFIG_FILENAME = CONFIG_PATH / "dispatcher.yaml"
 
+DB_FILENAME = CONFIG_PATH / "dispatcher.db"
+
 EXAMPLE_CONFIG_FILENAME = Path(__file__).parent / "example_config.yaml"
 
 OLD_CONFIG_FILENAME = CONFIG_PATH / "dispatcher.ini"
@@ -68,6 +70,28 @@ instance = {}
 
 
 def reset_config(filepath: Path):
+    data = read_yaml_config(filepath)
+    instance.clear()
+    instance.update(data)
+
+
+def yaml_config_exists(filepath: Path) -> bool:
+    """
+    Whether read_yaml_config would find an existing config (yaml or legacy ini)
+    instead of falling back to the example config
+    """
+    filepath = Path(filepath)
+    if filepath.is_dir():
+        return (filepath / "dispatcher.yaml").is_file() or (filepath / "dispatcher.ini").is_file()
+    return filepath.is_file() or (filepath.parent / "dispatcher.ini").is_file()
+
+
+def read_example_config() -> Dict:
+    with EXAMPLE_CONFIG_FILENAME.open() as yaml_file:
+        return update_config(yaml.safe_load(yaml_file))
+
+
+def read_yaml_config(filepath: Path) -> Dict:
     if filepath.is_dir():
         filename = filepath / "dispatcher.yaml"
     else:
@@ -88,8 +112,7 @@ def reset_config(filepath: Path):
                     f"Unable to read config " f"file located at {filename}",
                     False,
                 )
-            instance.clear()
-            instance.update(update_config(yaml.safe_load(yaml_file)))
+            return update_config(yaml.safe_load(yaml_file))
     except EnvironmentError:
         raise EnvironmentError("Error opening the config file")
 
@@ -102,13 +125,17 @@ def check_filepath(filepath: str = None):
 
 
 def save_config(filepath=None):
+    write_yaml_config(filepath, instance)
+
+
+def write_yaml_config(filepath: Path, data: Dict):
     check_filepath(filepath)
     if filepath.is_dir():
         filepath = filepath / "dispatcher.yaml"
     elif filepath.suffix != ".yaml":
         filepath = filepath.with_suffix(".yaml")
     with filepath.open("w") as configfile:
-        yaml.dump(instance, configfile)
+        yaml.dump(data, configfile)
 
 
 def update_config_from_ini_to_yaml(filepath: Path):

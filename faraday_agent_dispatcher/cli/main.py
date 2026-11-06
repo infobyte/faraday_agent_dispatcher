@@ -29,6 +29,7 @@ from aiohttp import ClientSession
 from faraday_agent_dispatcher.cli.wizard import Wizard, DEFAULT_PAGE_SIZE
 from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
 from faraday_agent_dispatcher import config, __version__
+from faraday_agent_dispatcher.config_store import ConfigStore, SqliteStore, YamlStore
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 import faraday_agent_dispatcher.logger as logging
 from pathlib import Path
@@ -42,25 +43,55 @@ def cli():
     pass
 
 
-def process_config_file(config_filepath: Path, logger):
-    if config_filepath is None and not os.path.exists(config.CONFIG_FILENAME):
-        logger.info("Config file doesn't exist. Run the command " "`faraday-dispatcher config-wizard` to create one")
+def default_db_file(config_filepath) -> Path:
+    """Next to the -c file, so agents started with different config files do not share a database"""
+    if config_filepath is None:
+        return config.DB_FILENAME
+    path = Path(config_filepath)
+    return path / "dispatcher.db" if path.is_dir() else path.with_suffix(".db")
+
+
+def build_store(config_filepath, use_db: bool, db_file, logger) -> ConfigStore:
+    yaml_filepath = Path(config_filepath) if config_filepath else Path(config.CONFIG_FILENAME)
+    if not use_db and db_file is None:
+        return YamlStore(yaml_filepath)
+    store = SqliteStore(Path(db_file) if db_file else default_db_file(config_filepath), import_from=yaml_filepath)
+    if config_filepath is not None and not store.is_empty():
+        logger.warning(
+            f"The database {store.location} already holds a configuration, "
+            f"ignoring the config file {config_filepath}"
+        )
+    return store
+
+
+def process_config_file(config_filepath, use_db: bool, db_file, logger) -> ConfigStore:
+    store = build_store(config_filepath, use_db, db_file, logger)
+    if isinstance(store, YamlStore):
+        if config_filepath is None and not os.path.exists(config.CONFIG_FILENAME):
+            logger.info(
+                "Config file doesn't exist. Run the command " "`faraday-dispatcher config-wizard` to create one"
+            )
+            exit(1)
+    elif store.is_empty() and not config.yaml_config_exists(store.import_from):
+        logger.info(
+            "The database is empty and there is no config file to import. Run the command "
+            "`faraday-dispatcher config-wizard --use-db` to create one"
+        )
         exit(1)
-    config_filepath = config_filepath or Path(config.CONFIG_FILENAME)
-    config_filepath = Path(config_filepath)
-    config.reset_config(config_filepath)
-    return config_filepath
+    return store
 
 
-async def main(config_file, logger, token):
-    config_file = process_config_file(config_file, logger)
+async def main(config_file, logger, token, use_db=False, db_file=None):
+    store = process_config_file(config_file, use_db, db_file, logger)
 
     async with ClientSession(raise_for_status=True, trust_env=True) as session:
         try:
-            dispatcher = Dispatcher(session, config_file)
+            if isinstance(store, SqliteStore):
+                store.import_config()
+            dispatcher = Dispatcher(session, store=store)
         except ValueError as ex:
             print(f"{Bcolors.FAIL}Error configuring dispatcher: " f"{Bcolors.BOLD}{str(ex)}{Bcolors.ENDC}")
-            print(f"Try checking your config file located at {Bcolors.BOLD}" f"{config.CONFIG_FILENAME}{Bcolors.ENDC}")
+            print(f"Try checking your config located at {Bcolors.BOLD}" f"{store.location}{Bcolors.ENDC}")
             return 1
 
         loop = asyncio.get_event_loop()
@@ -101,10 +132,23 @@ async def main(config_file, logger, token):
     help="Set debug logging, overrides --log-level option",
 )
 @click.option("--token", help="Registration token from Faraday server")
-def run(config_file, logdir, log_level, debug, token=None):
+@click.option(
+    "--use-db",
+    is_flag=True,
+    default=False,
+    help="Store the configuration in a SQLite database instead of the yaml config file. "
+    "On first use, the config file (-c or the default one) is imported and left untouched",
+)
+@click.option(
+    "--db-file",
+    default=None,
+    type=click.Path(dir_okay=False),
+    help=f"Path to the SQLite database, implies --use-db [default: {config.DB_FILENAME}]",
+)
+def run(config_file, logdir, log_level, debug, token=None, use_db=False, db_file=None):
     logger = setting_logger(debug, log_level, logdir)
     try:
-        exit_code = asyncio.run(main(config_file, logger, token))
+        exit_code = asyncio.run(main(config_file, logger, token, use_db, db_file))
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as e:
@@ -145,12 +189,27 @@ def setting_logger(debug, log_level, logdir):
     type=click.types.IntRange(2, 20),
     help="Size of paged options",
 )
-def config_wizard(config_filepath, logdir, log_level, debug, page_size):
-    setting_logger(debug, log_level, logdir)
+@click.option(
+    "--use-db",
+    is_flag=True,
+    default=False,
+    help="Store the configuration in a SQLite database instead of the yaml config file. "
+    "On first use, the config file (-c or the default one) is imported and left untouched",
+)
+@click.option(
+    "--db-file",
+    default=None,
+    type=click.Path(dir_okay=False),
+    help=f"Path to the SQLite database, implies --use-db [default: {config.DB_FILENAME}]",
+)
+def config_wizard(config_filepath, logdir, log_level, debug, page_size, use_db=False, db_file=None):
+    logger = setting_logger(debug, log_level, logdir)
 
-    config_filepath = config_filepath or config.CONFIG_FILENAME
-
-    wizard = Wizard(Path(config_filepath))
+    if use_db or db_file is not None:
+        wizard = Wizard(store=build_store(config_filepath, use_db, db_file, logger))
+    else:
+        config_filepath = config_filepath or config.CONFIG_FILENAME
+        wizard = Wizard(Path(config_filepath))
     wizard.PAGE_SIZE = page_size
 
     asyncio.run(wizard.run())
