@@ -23,6 +23,7 @@ class RunOptions:
     name: Optional[str] = None
     ssl_cert: Optional[str] = None
     ssl_ignore: Optional[bool] = None
+    remote_config: Optional[bool] = None
 
     def any(self) -> bool:
         return any(value is not None for value in vars(self).values())
@@ -68,6 +69,8 @@ def apply_run_options(store: ConfigStore, options: RunOptions, config_existed: b
         server["ssl_ignore"] = options.ssl_ignore
     if options.agent_token is not None:
         config.instance.setdefault(Sections.TOKENS, {})["agent"] = options.agent_token
+    if options.remote_config is not None:
+        agent["remote_config"] = options.remote_config
     if options.name is not None:
         agent["agent_name"] = options.name
     elif not config_existed:

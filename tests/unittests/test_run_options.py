@@ -73,6 +73,11 @@ def test_bootstrap_new_config(new_store):
     assert stored[Sections.AGENT]["agent_name"] == socket.gethostname()
 
 
+def test_remote_config_option_is_saved(new_store):
+    apply_run_options(new_store, RunOptions(url="https://faraday.local", remote_config=True), config_existed=False)
+    assert new_store.load()[Sections.AGENT]["remote_config"] is True
+
+
 def test_existing_config_keeps_name(new_store):
     apply_run_options(new_store, RunOptions(url="https://faraday.local", name="scanner-01"), config_existed=False)
     apply_run_options(new_store, RunOptions(url="https://other.local"), config_existed=True)
@@ -124,6 +129,7 @@ def test_run_reads_environment(monkeypatch, tmp_path):
         "FARADAY_AGENT_NAME": "scanner-01",
         "FARADAY_SSL_CERT": "/ca.crt",
         "FARADAY_SSL_IGNORE": "true",
+        "FARADAY_REMOTE_CONFIG": "true",
     }
     result = CliRunner().invoke(cli_main.run, ["--logdir", str(tmp_path)], env=env)
 
@@ -134,6 +140,7 @@ def test_run_reads_environment(monkeypatch, tmp_path):
         name="scanner-01",
         ssl_cert="/ca.crt",
         ssl_ignore=True,
+        remote_config=True,
     )
 
 
@@ -145,7 +152,14 @@ def test_run_without_options_changes_nothing(monkeypatch, tmp_path):
         return 0
 
     monkeypatch.setattr(cli_main, "main", fake_main)
-    for var in ("FARADAY_URL", "FARADAY_AGENT_TOKEN", "FARADAY_AGENT_NAME", "FARADAY_SSL_CERT", "FARADAY_SSL_IGNORE"):
+    for var in (
+        "FARADAY_URL",
+        "FARADAY_AGENT_TOKEN",
+        "FARADAY_AGENT_NAME",
+        "FARADAY_SSL_CERT",
+        "FARADAY_SSL_IGNORE",
+        "FARADAY_REMOTE_CONFIG",
+    ):
         monkeypatch.delenv(var, raising=False)
     result = CliRunner().invoke(cli_main.run, ["--logdir", str(tmp_path)])
 

@@ -22,6 +22,7 @@ import json
 import aiohttp
 import socketio
 import asyncio
+import time
 from datetime import datetime
 from pathlib import Path
 from asyncio import Task
@@ -38,6 +39,7 @@ from aiohttp.client_exceptions import (
 )
 import click
 from faraday_agent_dispatcher.config_store import ConfigStore, YamlStore, load_config, persist_config
+from faraday_agent_dispatcher.executor_registry import ExecutorConfigError, ExecutorRegistry
 from faraday_agent_dispatcher.executor_helper import (
     StdErrLineProcessor,
     StdOutLineProcessor,
@@ -48,12 +50,14 @@ from faraday_agent_dispatcher.utils.control_values_utils import (
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 from faraday_agent_dispatcher.utils.url_utils import api_url, websocket_url
 import faraday_agent_dispatcher.logger as logging
-from faraday_agent_dispatcher import config
+from faraday_agent_dispatcher import config, __version__
 from faraday_agent_dispatcher.config import (
     Sections,
     control_config,
 )
 from faraday_agent_dispatcher.utils.metadata_utils import (
+    all_manifests,
+    check_commands,
     executor_metadata,
     check_metadata,
 )
@@ -62,6 +66,10 @@ from faraday_agent_dispatcher.executor import Executor
 from faraday_agent_parameters_types.utils import type_validate, get_manifests
 
 logger = logging.get_logger()
+
+# Checking every manifest's dependencies takes seconds, reconnections reuse the result
+CAPABILITIES_CACHE_SECONDS = 600
+
 logging.setup_logging()
 
 
@@ -90,10 +98,11 @@ class Dispatcher:
         self.session = session
         self.websocket = None
         self.websocket_token = None
-        self.executors = {
-            executor_name: Executor(executor_name, executor_data)
-            for executor_name, executor_data in config.instance[Sections.AGENT].get("executors", {}).items()
-        }
+        self.registry = ExecutorRegistry(self.store)
+        self.executors: Dict[str, Executor] = self.registry.build_executors()
+        self.capabilities_task = None
+        self._available_executors = None
+        self._available_executors_at = 0.0
         self.ws_ssl_enabled = self.api_ssl_enabled = config.instance[Sections.SERVER].get("ssl", False)
         self.sio = socketio.AsyncClient()
         ssl_cert_path = config.instance[Sections.SERVER].get("ssl_cert", None)
@@ -151,6 +160,88 @@ class Dispatcher:
 
         websocket_token_json = await websocket_token_response.json()
         return websocket_token_json["token"]
+
+    async def refresh_websocket_token(self):
+        """Faraday only accepts a websocket token in join_agent for 60 seconds"""
+        try:
+            self.websocket_token = await self.reset_websocket_token()
+        except Exception as e:
+            logger.warning("Could not refresh the websocket token, using the previous one", exc_info=e)
+
+    def join_agent_payload(self) -> dict:
+        manifests = get_manifests()
+        payload = {
+            "action": "JOIN_AGENT",
+            "token": self.websocket_token,
+            "executors": [
+                {
+                    "executor_name": executor.name,
+                    "args": executor.params,
+                    "website": executor.website,
+                    "category": (
+                        (
+                            [manifests.get(executor.repo_name, {}).get("category")]
+                            if not isinstance(manifests.get(executor.repo_name, {}).get("category", []), list)
+                            else manifests.get(executor.repo_name, {}).get("category", [])
+                        )
+                        if executor.repo_name is not None
+                        else []
+                    ),
+                    "tool": executor.repo_name if executor.repo_name is not None else "",
+                    # Disabled executors are still announced: Faraday deletes the missing ones,
+                    # together with their schedules and executions
+                    "enabled": executor.enabled,
+                    # Only the names, the values never leave the agent
+                    "varenvs_set": sorted(executor.varenvs),
+                }
+                for executor in self.executors.values()
+            ],
+        }
+        if self.registry.remote_config_enabled:
+            payload["features"] = ["remote_config"]
+        return payload
+
+    async def announce_executors(self):
+        """Faraday syncs the agent's executors with each join_agent"""
+        await self.refresh_websocket_token()
+        await self.sio.emit("join_agent", self.join_agent_payload(), namespace="/dispatcher")
+
+    async def apply_executor_config(self, request) -> dict:
+        request_id = request.get("request_id") if isinstance(request, dict) else None
+        try:
+            message = await self.registry.apply(request)
+        except ExecutorConfigError as e:
+            logger.warning(f"executor_config request {request_id} rejected: {e}")
+            return {"request_id": request_id, "successful": False, "message": str(e)}
+        # Running executions keep the Executor they started with
+        self.executors = self.registry.build_executors()
+        try:
+            await self.announce_executors()
+        except Exception as e:
+            logger.warning("Could not announce the executors, they will be on the next connection", exc_info=e)
+        return {"request_id": request_id, "successful": True, "message": message}
+
+    async def capabilities_payload(self) -> dict:
+        """
+        Which executors this agent's host can run, so Faraday only offers those. Faraday
+        serves the manifests itself (GET /_api/v3/agents/get_manifests).
+        """
+        return {
+            "version": __version__,
+            "executors": await self.available_executors(),
+        }
+
+    async def available_executors(self) -> List[dict]:
+        now = time.monotonic()
+        if self._available_executors is None or now - self._available_executors_at > CAPABILITIES_CACHE_SECONDS:
+            executors = []
+            # One by one, to avoid spawning every check command at once
+            for name, metadata in sorted(all_manifests().items()):
+                available = check_metadata(metadata) and await check_commands(metadata, verbose=False)
+                executors.append({"repo_name": name, "available": available})
+            self._available_executors = executors
+            self._available_executors_at = now
+        return self._available_executors
 
     async def register(self, registration_token=None):
         if not await self.check_connection():
@@ -578,6 +669,8 @@ class Dispatcher:
             await self.websocket.close(code=1000, reason=f"{signal} received")
         for task in self.executor_tasks[Dispatcher.TaskLabels.CONNECTION_CHECK]:
             task.cancel()
+        if self.capabilities_task:
+            self.capabilities_task.cancel()
         await asyncio.sleep(0.25)
 
     async def check_connection(self):
@@ -653,30 +746,24 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         super().__init__(namespace=namespace)
 
     async def on_connect(self):
-        manifests = get_manifests()
-        connected_data = {
-            "action": "JOIN_AGENT",
-            "token": self.dispatcher.websocket_token,
-            "executors": [
-                {
-                    "executor_name": executor.name,
-                    "args": executor.params,
-                    "website": executor.website,
-                    "category": (
-                        (
-                            [manifests.get(executor.repo_name, {}).get("category")]
-                            if not isinstance(manifests.get(executor.repo_name, {}).get("category", []), list)
-                            else manifests.get(executor.repo_name, {}).get("category", [])
-                        )
-                        if executor.repo_name is not None
-                        else []
-                    ),
-                    "tool": executor.repo_name if executor.repo_name is not None else "",
-                }
-                for executor in self.dispatcher.executors.values()
-            ],
-        }
-        await self.emit("join_agent", connected_data)
+        # A reconnection can happen long after the registration, the token would be expired
+        await self.dispatcher.refresh_websocket_token()
+        await self.emit("join_agent", self.dispatcher.join_agent_payload())
+        if self.dispatcher.registry.remote_config_enabled:
+            # A flapping connection must not pile up scans
+            if self.dispatcher.capabilities_task:
+                self.dispatcher.capabilities_task.cancel()
+            self.dispatcher.capabilities_task = asyncio.create_task(self.send_capabilities())
+
+    async def send_capabilities(self):
+        try:
+            await self.emit("agent_capabilities", await self.dispatcher.capabilities_payload())
+        except Exception as e:
+            logger.warning("Could not send the agent capabilities", exc_info=e)
+
+    async def on_executor_config(self, data):
+        status = await self.dispatcher.apply_executor_config(data)
+        await self.emit("executor_config_status", status)
 
     async def on_disconnect(self, *args, **kwargs):
         await self.disconnect()
@@ -700,6 +787,7 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         if data["executor"] not in self.dispatcher.executors:
             logger.error("The selected executor not exists")
             await self.emit(
+                "run_status",
                 json.dumps(
                     {
                         "action": "RUN_STATUS",
@@ -711,11 +799,29 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
                         f"{data['executor']} not exists in "
                         f"{self.dispatcher.agent_name} agent",
                     }
-                )
+                ),
             )
             return
 
         executor = self.dispatcher.executors[data["executor"]]
+
+        if not executor.enabled:
+            logger.error(f"The selected executor {executor.name} is disabled")
+            await self.emit(
+                "run_status",
+                json.dumps(
+                    {
+                        "action": "RUN_STATUS",
+                        "execution_ids": self.dispatcher.execution_ids,
+                        "executor_name": executor.name,
+                        "successful": False,
+                        "running": False,
+                        "message": f"Error: The executor {executor.name} is disabled in "
+                        f"{self.dispatcher.agent_name} agent",
+                    }
+                ),
+            )
+            return
 
         params = list(executor.params.keys()).copy()
         passed_params = data["args"] if "args" in data else {}
