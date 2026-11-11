@@ -9,6 +9,7 @@ from faraday_agent_dispatcher.config_store import SqliteStore, YamlStore, load_c
 from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
 from faraday_agent_dispatcher.executor import Executor
 from faraday_agent_dispatcher.executor_registry import ExecutorConfigError, ExecutorRegistry
+from faraday_agent_dispatcher.utils.control_values_utils import control_executors
 from faraday_agent_dispatcher.utils.metadata_utils import executor_metadata, non_sensitive_environment_variables
 
 BASE_CONFIG = {
@@ -559,3 +560,17 @@ async def test_remote_config_over_socketio(store, monkeypatch):
     finally:
         await dispatcher.sio.disconnect()
         await runner.cleanup()
+
+
+@pytest.mark.parametrize("value", ["false", "T", True])
+def test_config_accepts_the_enabled_values_of_the_executor(value):
+    control_executors(
+        "executors", {"x": {"cmd": "exit 0", "max_size": 65536, "varenvs": {}, "params": {}, "enabled": value}}
+    )
+
+
+@pytest.mark.parametrize("value", ["yes", "on", "1", 1, 0])
+def test_config_rejects_enabled_values_the_executor_rejects(value):
+    executor = {"cmd": "exit 0", "max_size": 65536, "varenvs": {}, "params": {}, "enabled": value}
+    with pytest.raises(ValueError, match="enabled"):
+        control_executors("executors", {"x": executor})

@@ -107,13 +107,23 @@ class ParamsField(fields.Field):
                 raise ValidationError(f'{param} - "base" field missing or not string')
 
 
+class BoolField(fields.Field):
+    """Accepts what parse_bool accepts, unlike fields.Boolean, which also takes "yes", "on", 1..."""
+
+    def _deserialize(self, value, attr, data, **kwargs):
+        try:
+            return parse_bool(attr, value)
+        except ValueError as e:
+            raise ValidationError(str(e)) from e
+
+
 class ExecutorSchema(schema.Schema):
     max_size = fields.Integer(required=True)
     repo_executor = fields.String()
     repo_name = fields.String()
     cmd = fields.String()
     website = fields.String()
-    enabled = fields.Boolean()
+    enabled = BoolField()
     varenvs = fields.Dict(required=True)
     params = ParamsField(required=True)
 
