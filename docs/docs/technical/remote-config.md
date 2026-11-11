@@ -16,9 +16,12 @@ agent:
   remote_config: true
 ```
 
-Until faradaysec/faraday#8557 is deployed in your Faraday, keep it disabled: the
-executors' environment variables would travel through a channel that Faraday
-does not isolate yet.
+If several Faraday instances share the same Socket.IO message queue, as cloud
+tenants sharing a Redis do, keep it disabled until your Faraday includes
+faradaysec/faraday#8557. Before that fix every instance publishes on the same
+channel, so the executors' environment variables that Faraday sends would be
+visible to anything that can read that queue. A Faraday with a message queue of
+its own is not affected.
 
 ## Rules
 
