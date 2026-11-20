@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Union
+from typing import Set, Union
 
 import faraday_agent_dispatcher.logger as logging
 from faraday_agent_parameters_types.utils import get_manifests
@@ -70,6 +70,26 @@ def executor_metadata(executor_name: str) -> dict:
     return metadata
 
 
+def non_sensitive_environment_variables(metadata: dict) -> Set[str]:
+    """
+    Only the variables with an explicit "sensitive": false in the manifest's
+    environment_variables_metadata, and declared in environment_variables too.
+    Everything else is sensitive: a missing metadata, entry or flag.
+    """
+    declared = {name for name in metadata.get("environment_variables") or [] if isinstance(name, str)}
+    entries = metadata.get("environment_variables_metadata")
+    if not isinstance(entries, list):
+        return set()
+    return {
+        entry["name"]
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("sensitive") is False
+        and isinstance(entry.get("name"), str)
+        and entry["name"] in declared
+    }
+
+
 def check_metadata(metadata) -> bool:
     return all(k in metadata for k in MANDATORY_METADATA_KEYS)
 
@@ -78,7 +98,9 @@ def full_check_metadata(metadata) -> bool:
     return all(k in metadata for k in INFO_METADATA_KEYS) and check_metadata(metadata)
 
 
-async def check_commands(metadata: dict) -> bool:
+async def check_commands(metadata: dict, verbose: bool = True) -> bool:
+    """With verbose=False, only used to report availability, the checks output is logged as debug"""
+
     async def run_check_command(cmd: str) -> int:
         proc = await asyncio.create_subprocess_shell(
             cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
@@ -88,7 +110,8 @@ async def check_commands(metadata: dict) -> bool:
             if len(stdout) > 0:
                 logger.debug(f"Dependency check {cmd} prints: {stdout.decode()}")
             if len(stderr) > 0:
-                logger.error(f"Dependency check {cmd} prints to " f"error: {stderr.decode()}")
+                log = logger.error if verbose else logger.debug
+                log(f"Dependency check {cmd} prints to " f"error: {stderr.decode()}")
             if len(stdout) == 0 and len(stderr) == 0:
                 break
 
@@ -99,7 +122,8 @@ async def check_commands(metadata: dict) -> bool:
         if response != 0:
             return False
 
-    logger.info("Dependency check ended. Ready to go")
+    if verbose:
+        logger.info("Dependency check ended. Ready to go")
     return True
     # Async check if needed
     # check_coros = [run_check_command(cmd) for cmd in metadata["check_cmds"]]

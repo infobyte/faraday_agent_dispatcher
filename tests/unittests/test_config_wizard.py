@@ -8,6 +8,7 @@ import os
 from faraday_agent_dispatcher import config as config_mod
 from faraday_agent_dispatcher.cli.main import config_wizard
 from faraday_agent_dispatcher.config import Sections
+from faraday_agent_dispatcher.config_store import SqliteStore, load_config
 from tests.unittests.config.wizard import (
     generate_inputs,
     generate_no_ssl_ini_configs,
@@ -25,9 +26,10 @@ all_ini_configs = no_ssl_ini_configs + ssl_ini_configs
 error_ini_configs = generate_error_ini_configs()
 
 
+@pytest.mark.parametrize("use_db", [False, True], ids=["yaml", "sqlite"])
 @pytest.mark.parametrize("testing_inputs", inputs, ids=lambda elem: elem["id_str"])
 @pytest.mark.parametrize("ini_config", all_ini_configs, ids=lambda elem: elem["id_str"])
-def test_new_config(testing_inputs: Dict[(str, object)], ini_config):
+def test_new_config(testing_inputs: Dict[(str, object)], ini_config, use_db):
     runner = CliRunner()
 
     content = None
@@ -56,7 +58,11 @@ def test_new_config(testing_inputs: Dict[(str, object)], ini_config):
         env = os.environ
         env["DEBUG_INPUT_MODE"] = "True"
 
-        result = runner.invoke(config_wizard, args=["-c", path], input=in_data, env=env)
+        args = ["-c", path]
+        db_path = Path(file_system) / "dispatcher.db"
+        if use_db:
+            args += ["--use-db", "--db-file", db_path]
+        result = runner.invoke(config_wizard, args=args, input=in_data, env=env)
         assert result.exit_code == testing_inputs["exit_code"], result.exception
         if "exception" in testing_inputs:
             assert str(result.exception) == str(testing_inputs["exception"])
@@ -70,9 +76,15 @@ def test_new_config(testing_inputs: Dict[(str, object)], ini_config):
 
         expected_executors_set = set.union(ini_config["old_executors"], testing_inputs["after_executors"])
 
-        if path.suffix == ".ini":
-            path = path.with_suffix(".yaml")
-        config_mod.reset_config(path)
+        if use_db:
+            if ini_config["id_str"] == "no_ini":
+                # The wizard saved to the database only
+                assert not (path / "dispatcher.yaml").exists()
+            load_config(SqliteStore(db_path))
+        else:
+            if path.suffix == ".ini":
+                path = path.with_suffix(".yaml")
+            config_mod.reset_config(path)
         executor_config_set = set(config_mod.instance[Sections.AGENT].get("executors"))
         assert executor_config_set == expected_executors_set
 

@@ -46,6 +46,8 @@ requirements = [
     "psutil",
     "pytenable",
     "python-socketio==5.8.0",
+    # From 4.13 the websocket transport needs aiohttp.ClientWSTimeout (aiohttp>=3.11, Python>=3.9)
+    "python-engineio<4.13; python_version < '3.9'",
     "requests-ratelimiter",
 ]
 

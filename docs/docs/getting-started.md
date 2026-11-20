@@ -251,6 +251,67 @@ $ faraday-dispatcher run --token={TOKEN}
     $ faraday-dispatcher run
     ```
 
+### Start the agent without the wizard
+
+The server settings can be passed to `run` directly, so the agent can be started
+without running the config wizard first:
+
+```shell
+$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN}
+```
+
+If there is no configuration yet, a new one is created and the agent is named
+after the hostname. The options are saved, so afterwards you can run it
+without them.
+
+| Option | Environment variable | Description |
+|---|---|---|
+| `--url` | `FARADAY_URL` | Faraday server URL, such as `https://faraday.example.com:5985/base_route`. Sets the host, ports, ssl and base route |
+| `--agent-token` | `FARADAY_AGENT_TOKEN` | Token of an agent already created in Faraday (64 characters). The agent does not register |
+| `--name` | `FARADAY_AGENT_NAME` | Agent name used when registering. Defaults to the hostname for a new configuration |
+| `--ssl-cert` | `FARADAY_SSL_CERT` | CA certificate to verify the Faraday server |
+| `--ssl-ignore` / `--no-ssl-ignore` | `FARADAY_SSL_IGNORE` | Skip the Faraday server certificate verification |
+| `--remote-config` / `--no-remote-config` | `FARADAY_REMOTE_CONFIG` | Let Faraday create, update and delete this agent's executors, disabled by default. See [Managing executors from Faraday](technical/remote-config.md) |
+| `--dispatcher-id` | `FARADAY_DISPATCHER_ID` | Id shown by Faraday's agent wizard (22 characters). On registration, the agent created in the wizard is claimed, with its name and description. It's single-use and not saved |
+
+???+ note
+    The registration token (`--token`) has no environment variable: Faraday rotates
+    it, so it is only valid for the first run. For containers, use `FARADAY_AGENT_TOKEN`.
+
+When the agent is created with Faraday's wizard, the wizard shows the command to
+run, with the registration token, the agent's `--dispatcher-id` and
+`--remote-config`, so its executors can be managed from Faraday:
+
+```shell
+$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN} --dispatcher-id={ID} --remote-config
+```
+
+If Faraday answers that the id is unknown or already used, generate a new
+command with the wizard.
+
+### Storing the configuration in a database
+
+By default the configuration is stored in `~/.faraday/config/dispatcher.yaml`
+(or the file passed with `-c`). Alternatively, it can be stored in a SQLite
+database by adding the `--use-db` option to both `run` and `config-wizard`:
+
+```shell
+$ faraday-dispatcher config-wizard --use-db
+$ faraday-dispatcher run --use-db
+```
+
+The database is created at `~/.faraday/config/dispatcher.db`, readable only by
+its owner. With `-c`, it is created next to that file instead (`-c agent.yaml`
+uses `agent.db`), so agents started with different config files do not share it.
+Use `--db-file PATH` to choose another location (it implies `--use-db`).
+
+The first time `run` uses the database, the yaml configuration (the `-c` file or
+the default one) is imported into it. `config-wizard` only writes the database
+when you save. The yaml file is not modified, so you can go
+back by running without `--use-db`. From then on, the database is the source of
+truth: a `-c` file passed along a database that already holds a configuration is
+ignored, with a warning.
+
 ### Running an executor from faraday
 
 1. Go to https://__{faraday_server_host}__/automation/agents
