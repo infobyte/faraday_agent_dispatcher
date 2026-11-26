@@ -632,7 +632,7 @@ class Dispatcher:
                             json.dumps(
                                 {
                                     "action": "RUN_STATUS",
-                                    "execution_ids": self.execution_ids,
+                                    "execution_ids": self._execution_ids_of(process, self.execution_ids),
                                     "executor_name": executor.name,
                                     "running": False,
                                     "successful": False,
@@ -648,7 +648,7 @@ class Dispatcher:
                             json.dumps(
                                 {
                                     "action": "RUN_STATUS",
-                                    "execution_ids": self.execution_ids,
+                                    "execution_ids": self._execution_ids_of(process, self.execution_ids),
                                     "executor_name": executor.name,
                                     "successful": True,
                                     "message": f"Executor "
@@ -664,20 +664,34 @@ class Dispatcher:
                             json.dumps(
                                 {
                                     "action": "RUN_STATUS",
-                                    "execution_ids": self.execution_ids,
+                                    "execution_ids": self._execution_ids_of(process, self.execution_ids),
                                     "executor_name": executor.name,
                                     "successful": False,
                                     "message": f"Executor {executor.name} " f"from {self.agent_name} failed",
                                 }
                             )
                         )
+        except Dispatcher.AgentBusyError:
+            logger.warning(f"Executor {executor.name} not started: agent busy")
+            await self.websocket.send(
+                json.dumps(
+                    {
+                        "action": "RUN_STATUS",
+                        "execution_ids": self.execution_ids,
+                        "executor_name": executor.name,
+                        "running": False,
+                        "successful": False,
+                        "message": "agent busy",
+                    }
+                )
+            )
         except Exception as e:
             logger.error(f"Exception occurred {e}")
             await self.websocket.send(
                 json.dumps(
                     {
                         "action": "RUN_STATUS",
-                        "execution_ids": self.execution_ids,
+                        "execution_ids": self._execution_ids_of(locals().get("process"), self.execution_ids),
                         "executor_name": executor.name,
                         "successful": False,
                         "message": f"Executor {executor.name} " f"from {self.agent_name} failed",
@@ -685,8 +699,33 @@ class Dispatcher:
                 )
             )
 
+    class AgentBusyError(Exception):
+        pass
+
     @staticmethod
-    async def create_process(executor: Executor, args: dict, plugin_args: dict):
+    def _execution_ids_of(process, default):
+        return getattr(process, "execution_ids", default)
+
+    def _run_state(self):
+        if not hasattr(self, "_run_semaphore"):
+            try:
+                limit = int(os.environ.get("DISPATCHER_MAX_CONCURRENT_RUNS", 10))
+            except ValueError:
+                limit = 10
+            self._run_semaphore = asyncio.Semaphore(max(limit, 1))
+            self._processes = set()
+        return self._run_semaphore, self._processes
+
+    @staticmethod
+    async def _release_when_done(process, semaphore, processes):
+        try:
+            await process.wait()
+        finally:
+            processes.discard(process)
+            semaphore.release()
+
+    async def create_process(self, executor: Executor, args: dict, plugin_args: dict):
+        execution_ids = getattr(self, "execution_ids", None)
         env = os.environ.copy()
         # Executor Variables
         if isinstance(args, dict):
@@ -711,15 +750,43 @@ class Dispatcher:
         command = executor.cmd
         if command.endswith(".py") and executor.repo_executor:
             command = f"{sys.executable} {command}"
-        process = await asyncio.create_subprocess_shell(
-            command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-            limit=executor.max_size,
-            # If the config is not set, use async.io default
-        )
+        semaphore, processes = self._run_state()
+        if semaphore.locked():
+            raise Dispatcher.AgentBusyError("agent busy")
+        await semaphore.acquire()
+        try:
+            process = await asyncio.create_subprocess_shell(
+                command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+                limit=executor.max_size,
+                # If the config is not set, use async.io default
+            )
+        except BaseException:
+            semaphore.release()
+            raise
+        process.execution_ids = execution_ids
+        processes.add(process)
+        asyncio.ensure_future(self._release_when_done(process, semaphore, processes))
         return process
+
+    async def terminate_processes(self):
+        processes = getattr(self, "_processes", None) or set()
+        for process in list(processes):
+            if process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+        for process in list(processes):
+            try:
+                await asyncio.wait_for(process.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
 
     async def close(self, signal):
         self.sigterm_received = True
@@ -736,6 +803,7 @@ class Dispatcher:
             for task in self.executor_tasks[Dispatcher.TaskLabels.EXECUTOR]:
                 task.cancel()
             await self.websocket.close(code=1000, reason=f"{signal} received")
+        await self.terminate_processes()
         for task in self.executor_tasks[Dispatcher.TaskLabels.CONNECTION_CHECK]:
             task.cancel()
         if self.capabilities_task:
