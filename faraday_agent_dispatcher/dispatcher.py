@@ -139,7 +139,6 @@ class Dispatcher:
         else:
             self.api_kwargs: Dict[str, object] = {}
             self.ws_kwargs: Dict[str, object] = {}
-        self.execution_ids = None
         self.executor_tasks: Dict[str, List[Task]] = {
             Dispatcher.TaskLabels.EXECUTOR: [],
             Dispatcher.TaskLabels.CONNECTION_CHECK: [],
@@ -432,6 +431,9 @@ class Dispatcher:
                 break
 
     async def run_once(self, data: str = None):
+        # Each RUN runs in its own task, so its ids can't be kept in the dispatcher
+        execution_ids = None
+        executor = None
         try:
             logger.info(f"Parsing data: {data}")
             data_dict = json.loads(data)
@@ -456,7 +458,7 @@ class Dispatcher:
                     json.dumps({"error": "'execution_ids' key is mandatory" " in this " "websocket connection"})
                 )
                 return
-            self.execution_ids = data_dict["execution_ids"]
+            execution_ids = data_dict["execution_ids"]
             if "workspaces" not in data_dict:
                 logger.info("Data not contains workspaces list")
                 await self.websocket.send(
@@ -472,7 +474,7 @@ class Dispatcher:
                         json.dumps(
                             {
                                 "action": "RUN_STATUS",
-                                "execution_ids": self.execution_ids,
+                                "execution_ids": execution_ids,
                                 "running": False,
                                 "message": "No executor selected to " f"{self.agent_name} agent",
                             }
@@ -486,7 +488,7 @@ class Dispatcher:
                         json.dumps(
                             {
                                 "action": "RUN_STATUS",
-                                "execution_ids": self.execution_ids,
+                                "execution_ids": execution_ids,
                                 "executor_name": data_dict["executor"],
                                 "running": False,
                                 "message": "The selected executor "
@@ -515,7 +517,7 @@ class Dispatcher:
                         json.dumps(
                             {
                                 "action": "RUN_STATUS",
-                                "execution_ids": self.execution_ids,
+                                "execution_ids": execution_ids,
                                 "executor_name": executor.name,
                                 "running": False,
                                 "message": "Unexpected argument(s) passed to "
@@ -537,7 +539,7 @@ class Dispatcher:
                         json.dumps(
                             {
                                 "action": "RUN_STATUS",
-                                "execution_ids": self.execution_ids,
+                                "execution_ids": execution_ids,
                                 "executor_name": executor.name,
                                 "running": False,
                                 "message": f"Mandatory argument(s) "
@@ -571,7 +573,7 @@ class Dispatcher:
                         json.dumps(
                             {
                                 "action": "RUN_STATUS",
-                                "execution_ids": self.execution_ids,
+                                "execution_ids": execution_ids,
                                 "executor_name": executor.name,
                                 "running": False,
                                 "message": error_msg,
@@ -604,7 +606,7 @@ class Dispatcher:
                         StdOutLineProcessor(
                             process,
                             self.session,
-                            self.execution_ids,
+                            execution_ids,
                             workspaces_selected,
                             self.api_ssl_enabled,
                             self.api_kwargs,
@@ -617,7 +619,7 @@ class Dispatcher:
                         json.dumps(
                             {
                                 "action": "RUN_STATUS",
-                                "execution_ids": self.execution_ids,
+                                "execution_ids": execution_ids,
                                 "executor_name": executor.name,
                                 "running": True,
                                 "message": running_msg,
@@ -632,7 +634,7 @@ class Dispatcher:
                             json.dumps(
                                 {
                                     "action": "RUN_STATUS",
-                                    "execution_ids": self._execution_ids_of(process, self.execution_ids),
+                                    "execution_ids": execution_ids,
                                     "executor_name": executor.name,
                                     "running": False,
                                     "successful": False,
@@ -648,7 +650,7 @@ class Dispatcher:
                             json.dumps(
                                 {
                                     "action": "RUN_STATUS",
-                                    "execution_ids": self._execution_ids_of(process, self.execution_ids),
+                                    "execution_ids": execution_ids,
                                     "executor_name": executor.name,
                                     "successful": True,
                                     "message": f"Executor "
@@ -664,7 +666,7 @@ class Dispatcher:
                             json.dumps(
                                 {
                                     "action": "RUN_STATUS",
-                                    "execution_ids": self._execution_ids_of(process, self.execution_ids),
+                                    "execution_ids": execution_ids,
                                     "executor_name": executor.name,
                                     "successful": False,
                                     "message": f"Executor {executor.name} " f"from {self.agent_name} failed",
@@ -677,7 +679,7 @@ class Dispatcher:
                 json.dumps(
                     {
                         "action": "RUN_STATUS",
-                        "execution_ids": self.execution_ids,
+                        "execution_ids": execution_ids,
                         "executor_name": executor.name,
                         "running": False,
                         "successful": False,
@@ -691,20 +693,16 @@ class Dispatcher:
                 json.dumps(
                     {
                         "action": "RUN_STATUS",
-                        "execution_ids": self._execution_ids_of(locals().get("process"), self.execution_ids),
-                        "executor_name": executor.name,
+                        "execution_ids": execution_ids,
+                        "executor_name": getattr(executor, "name", None),
                         "successful": False,
-                        "message": f"Executor {executor.name} " f"from {self.agent_name} failed",
+                        "message": f"Executor {getattr(executor, 'name', None)} from {self.agent_name} failed",
                     }
                 )
             )
 
     class AgentBusyError(Exception):
         pass
-
-    @staticmethod
-    def _execution_ids_of(process, default):
-        return getattr(process, "execution_ids", default)
 
     def _run_state(self):
         if not hasattr(self, "_run_semaphore"):
@@ -724,9 +722,7 @@ class Dispatcher:
             processes.discard(process)
             semaphore.release()
 
-    async def create_process(self, executor: Executor, args: dict, plugin_args: dict, execution_ids=None):
-        if execution_ids is None:
-            execution_ids = getattr(self, "execution_ids", None)
+    async def create_process(self, executor: Executor, args: dict, plugin_args: dict):
         env = os.environ.copy()
         # Executor Variables
         if isinstance(args, dict):
@@ -767,7 +763,6 @@ class Dispatcher:
         except BaseException:
             semaphore.release()
             raise
-        process.execution_ids = execution_ids
         processes.add(process)
         asyncio.ensure_future(self._release_when_done(process, semaphore, processes))
         return process
@@ -1031,7 +1026,7 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
 
         plugin_args = data.get("plugin_args", {})
         # Before "started running": a busy agent rejects the run without starting it
-        process = await self.dispatcher.create_process(executor, passed_params, plugin_args, execution_ids)
+        process = await self.dispatcher.create_process(executor, passed_params, plugin_args)
         logger.info(f"Running {executor.name} executor")
         await self.emit_run_status(
             execution_ids,

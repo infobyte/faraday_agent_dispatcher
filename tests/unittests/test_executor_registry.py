@@ -586,6 +586,58 @@ async def test_concurrent_runs_report_their_own_execution_ids(dispatcher):
     assert sorted(posted["execution_id"] for posted in dispatcher.session.posted) == [1, 2, 3]
 
 
+class RecordingWebsocket:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, data):
+        self.sent.append(json.loads(data))
+
+
+def run_message(execution_ids):
+    return json.dumps(
+        {"action": "RUN", "execution_ids": execution_ids, "workspaces": ["ws"], "executor": "custom", "args": {}}
+    )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_websocket_runs_report_their_own_execution_ids(dispatcher):
+    use_custom_cmd(dispatcher, "sleep 0.2")
+    dispatcher.websocket = RecordingWebsocket()
+
+    await asyncio.gather(*(dispatcher.run_once(run_message([ids])) for ids in (1, 2, 3)))
+
+    for ids in (1, 2, 3):
+        statuses = [status for status in dispatcher.websocket.sent if status["execution_ids"] == [ids]]
+        assert [status.get("running") for status in statuses] == [True, None]
+        assert statuses[-1]["successful"] is True
+    assert sorted(posted["execution_id"] for posted in dispatcher.session.posted) == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_websocket_run_on_busy_agent_reports_its_own_execution_ids(dispatcher, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
+    use_custom_cmd(dispatcher, "sleep 0.2")
+    dispatcher.websocket = RecordingWebsocket()
+
+    await asyncio.gather(dispatcher.run_once(run_message([1])), dispatcher.run_once(run_message([2])))
+
+    (busy,) = [status for status in dispatcher.websocket.sent if status.get("message") == "agent busy"]
+    assert busy["execution_ids"] == [2]
+    assert [status["execution_ids"] for status in dispatcher.websocket.sent if status.get("successful")] == [[1]]
+
+
+@pytest.mark.asyncio
+async def test_websocket_run_failing_before_selecting_the_executor_reports_it(dispatcher):
+    dispatcher.websocket = RecordingWebsocket()
+
+    await dispatcher.run_once("not json")
+
+    (status,) = dispatcher.websocket.sent
+    assert status["successful"] is False
+    assert status["execution_ids"] is None
+
+
 @pytest.mark.asyncio
 async def test_run_with_unexpected_argument_ends_with_final_status(dispatcher):
     namespace = RecordingNamespace(dispatcher)
