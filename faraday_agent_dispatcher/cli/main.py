@@ -131,8 +131,12 @@ async def main(
         uri = f"{schema}://{namespace.dispatcher.host}:{namespace.dispatcher.websocket_port}"
         logger.info(f"Trying to connect to: {uri}")
 
-        await dispatcher.sio.connect(uri)
-        await dispatcher.sio.wait()
+        try:
+            await dispatcher.sio.connect(uri)
+            await dispatcher.sio.wait()
+        finally:
+            # A disconnection also ends the dispatcher: running executors could no longer report
+            await dispatcher.terminate_processes()
 
     return 0 if dispatcher.sigterm_received else 1
 

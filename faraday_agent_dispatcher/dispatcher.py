@@ -16,6 +16,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
+import signal
 import ssl
 import json
 
@@ -759,6 +760,9 @@ class Dispatcher:
                 env=env,
                 limit=executor.max_size,
                 # If the config is not set, use async.io default
+                # dash doesn't exec the command, so the executor is the shell's child: its own
+                # process group lets terminate_processes reach both
+                start_new_session=True,
             )
         except BaseException:
             semaphore.release()
@@ -767,22 +771,26 @@ class Dispatcher:
         asyncio.ensure_future(self._release_when_done(process, semaphore, processes))
         return process
 
-    async def terminate_processes(self):
-        processes = getattr(self, "_processes", None) or set()
-        for process in list(processes):
-            if process.returncode is None:
-                try:
-                    process.terminate()
-                except ProcessLookupError:
-                    pass
-        for process in list(processes):
-            try:
-                await asyncio.wait_for(process.wait(), timeout=5)
-            except asyncio.TimeoutError:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
+    @staticmethod
+    def _signal_group(pgid, sig) -> bool:
+        """False once the group has no processes left"""
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
+
+    async def terminate_processes(self, timeout=5):
+        # Each run is a session whose id is the shell's pid
+        groups = [process.pid for process in getattr(self, "_processes", None) or ()]
+        groups = [pgid for pgid in groups if self._signal_group(pgid, signal.SIGTERM)]
+        # The shell dies right away, the executor gets the grace period to stop
+        deadline = time.monotonic() + timeout
+        while groups and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+            groups = [pgid for pgid in groups if self._signal_group(pgid, 0)]
+        for pgid in groups:
+            self._signal_group(pgid, signal.SIGKILL)
 
     async def close(self, signal):
         self.sigterm_received = True
