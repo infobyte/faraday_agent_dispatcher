@@ -23,8 +23,7 @@
     coverage: '/TOTAL\s+\d+\s+\d+\s+(\d+%)/'
     script:
         - source faraday_venv/bin/activate
-        - openssl req -x509 -nodes -days 1095 -newkey rsa:2048 -keyout tests/data/ok.key -out tests/data/ok.crt -subj "/CN=localhost"
-        - openssl req -x509 -nodes -days 1095 -newkey rsa:2048 -keyout tests/data/other.key -out tests/data/wrong.crt -subj "/CN=localhost"
+        # tests/conftest.py makes the TLS certificates with openssl
         - mkdir run_from
         - cd run_from && mkdir logs && pytest ../tests/unittests --capture=sys -v --cov=../faraday_agent_dispatcher --cov-config=../tests/unittests/.coveragerc --color=yes --disable-warnings --junitxml=report.xml
         - cp report.xml ../
@@ -61,27 +60,27 @@
     - if: '$TEST_ALPHA'
       when: on_success
 
-unit_test 3.8:
+# The Python versions Faraday supports (>=3.11), up to the latest release
+unit_test 3.11:
     extends: .latest_unit_test_base
-    image: python:3.8
+    image: python:3.11
 
-unit_test 3.9:
-  extends: .latest_unit_test_base
-  image: python:3.9
-
-unit_test 3.10:
+unit_test 3.12:
     extends: .latest_unit_test_base
-    image: python:3.10
-    allow_failure: true
+    image: python:3.12
 
-.alpha_unit_test 3.8:
-    extends: .alpha_unit_test_base
-    image: python:3.8
+unit_test 3.13:
+    extends: .latest_unit_test_base
+    image: python:3.13
 
-.alpha_unit_test 3.9:
-    extends: .alpha_unit_test_base
-    image: python:3.9
+unit_test 3.14:
+    extends: .latest_unit_test_base
+    image: python:3.14
 
-.alpha_unit_test 3.10: # To reactivate in beta (May 3rd 2021)
+.alpha_unit_test 3.11:
     extends: .alpha_unit_test_base
-    image: python:3.10-rc
+    image: python:3.11
+
+.alpha_unit_test 3.14:
+    extends: .alpha_unit_test_base
+    image: python:3.14
