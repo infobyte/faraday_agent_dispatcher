@@ -762,6 +762,8 @@ class Dispatcher:
         if command.endswith(".py") and executor.repo_executor:
             command = f"{sys.executable} {command}"
         _, processes = self._run_state()
+        # The run took its slot before the stop, but close() already ended the executors it knew of
+        self._reject_if_stopping()
         process = await asyncio.create_subprocess_shell(
             command,
             stdout=asyncio.subprocess.PIPE,
@@ -777,7 +779,13 @@ class Dispatcher:
         slot.process = process
         processes.add(process)
         asyncio.ensure_future(self._release_when_done(process, slot.semaphore, processes))
+        # A stop during the spawn missed this process: the slot ends it on the way out
+        self._reject_if_stopping()
         return process
+
+    def _reject_if_stopping(self):
+        if getattr(self, "sigterm_received", False):
+            raise Dispatcher.AgentBusyError("agent stopping")
 
     @staticmethod
     def _signal_group(pgid, sig) -> bool:
@@ -911,8 +919,7 @@ class RunSlot:
         self.task = None
 
     async def __aenter__(self):
-        if getattr(self.dispatcher, "sigterm_received", False):
-            raise Dispatcher.AgentBusyError("agent stopping")
+        self.dispatcher._reject_if_stopping()
         semaphore, _ = self.dispatcher._run_state()
         if semaphore.locked():
             raise Dispatcher.AgentBusyError("agent busy")

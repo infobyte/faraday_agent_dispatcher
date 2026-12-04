@@ -9,6 +9,7 @@ import socketio
 from aiohttp import web
 
 from faraday_agent_dispatcher import config, executor_registry
+from faraday_agent_dispatcher import dispatcher as dispatcher_module
 from faraday_agent_dispatcher.config import Sections
 from faraday_agent_dispatcher.config_store import SqliteStore, YamlStore, load_config
 from faraday_agent_dispatcher.dispatcher import Dispatcher, DispatcherNamespace
@@ -593,9 +594,13 @@ async def test_concurrent_runs_report_their_own_execution_ids(dispatcher):
 class RecordingWebsocket:
     def __init__(self):
         self.sent = []
+        self.open = True
 
     async def send(self, data):
         self.sent.append(json.loads(data))
+
+    async def close(self, code=None, reason=None):
+        self.open = False
 
 
 def run_message(execution_ids):
@@ -965,6 +970,75 @@ async def test_websocket_run_after_sigterm_is_rejected(dispatcher):
     (status,) = dispatcher.websocket.sent
     assert status["successful"] is False
     assert status["message"] == "agent stopping"
+
+
+def stop_during_dependency_checks(dispatcher, monkeypatch):
+    checking = asyncio.Event()
+
+    async def check_cmds():
+        checking.set()
+        await asyncio.sleep(0.5)
+        return True
+
+    monkeypatch.setattr(dispatcher.executors["custom"], "check_cmds", check_cmds)
+
+    async def stop():
+        await checking.wait()
+        await dispatcher.close("SIGTERM")
+
+    return stop()
+
+
+@pytest.mark.asyncio
+async def test_run_in_its_dependency_checks_on_sigterm_is_rejected(dispatcher, monkeypatch):
+    use_custom_cmd(dispatcher, "sleep 30")
+    namespace = RecordingNamespace(dispatcher)
+    stop = stop_during_dependency_checks(dispatcher, monkeypatch)
+
+    await asyncio.gather(
+        namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}}), stop
+    )
+
+    # close() had already ended the executors: this one must not start after it
+    (status,) = run_statuses(namespace)
+    assert status["execution_ids"] == [7]
+    assert status["running"] is False
+    assert status["message"] == "agent stopping"
+    assert await slot_released(dispatcher)
+
+
+@pytest.mark.asyncio
+async def test_websocket_run_in_its_dependency_checks_on_sigterm_is_rejected(dispatcher, monkeypatch):
+    use_custom_cmd(dispatcher, "sleep 30")
+    dispatcher.websocket = RecordingWebsocket()
+    stop = stop_during_dependency_checks(dispatcher, monkeypatch)
+
+    await asyncio.gather(dispatcher.run_once(run_message([7])), stop)
+
+    (status,) = [sent for sent in dispatcher.websocket.sent if sent["action"] == "RUN_STATUS"]
+    assert status["message"] == "agent stopping"
+    assert await slot_released(dispatcher)
+
+
+@pytest.mark.asyncio
+async def test_executor_spawned_during_sigterm_is_ended(dispatcher, monkeypatch):
+    use_custom_cmd(dispatcher, "sleep 30")
+    namespace = RecordingNamespace(dispatcher)
+    spawn = asyncio.create_subprocess_shell
+
+    async def spawn_while_stopping(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        # close() ran while the process started, before the dispatcher knew of it
+        dispatcher.sigterm_received = True
+        return process
+
+    monkeypatch.setattr(dispatcher_module.asyncio, "create_subprocess_shell", spawn_while_stopping)
+
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
+
+    (status,) = run_statuses(namespace)
+    assert status["message"] == "agent stopping"
+    assert await slot_released(dispatcher)
 
 
 @pytest.mark.parametrize("value", ["false", "T", True])
