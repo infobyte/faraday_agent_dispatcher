@@ -724,8 +724,9 @@ class Dispatcher:
             processes.discard(process)
             semaphore.release()
 
-    async def create_process(self, executor: Executor, args: dict, plugin_args: dict):
-        execution_ids = getattr(self, "execution_ids", None)
+    async def create_process(self, executor: Executor, args: dict, plugin_args: dict, execution_ids=None):
+        if execution_ids is None:
+            execution_ids = getattr(self, "execution_ids", None)
         env = os.environ.copy()
         # Executor Variables
         if isinstance(args, dict):
@@ -905,38 +906,52 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
     async def on_disconnect(self, *args, **kwargs):
         await self.disconnect()
 
+    async def emit_run_status(self, execution_ids, executor_name, message, running=False, successful=False):
+        await self.emit(
+            "run_status",
+            json.dumps(
+                {
+                    "action": "RUN_STATUS",
+                    "execution_ids": execution_ids,
+                    "executor_name": executor_name,
+                    "running": running,
+                    "successful": successful,
+                    "message": message,
+                }
+            ),
+        )
+
     async def on_run(self, data):
+        # Socket.IO runs each event in its own task, so a run can't keep its ids in the dispatcher
+        execution_ids = data.get("execution_ids")
+        executor_name = data.get("executor")
+        agent_name = self.dispatcher.agent_name
+        try:
+            await self.run_executor(data, execution_ids)
+        except Dispatcher.AgentBusyError:
+            logger.warning(f"Executor {executor_name} not started: agent busy")
+            await self.emit_run_status(execution_ids, executor_name, "agent busy")
+        except Exception as e:
+            logger.error(f"Executor {executor_name} failed: {e}")
+            logger.debug("Run failed traceback", exc_info=e)
+            # Without a final status the execution stays running in Faraday
+            await self.emit_run_status(
+                execution_ids, executor_name, f"Executor {executor_name} from {agent_name} failed"
+            )
+
+    async def run_executor(self, data, execution_ids):
         workspaces_selected = data["workspaces"]
-        self.dispatcher.execution_ids = data["execution_ids"]
+        agent_name = self.dispatcher.agent_name
         if "executor" not in data:
             logger.error("No executor selected")
-            # await self.websocket.send(
-            #     json.dumps(
-            #         {
-            #             "action": "RUN_STATUS",
-            #             "execution_ids": self.execution_ids,
-            #             "running": False,
-            #             "message": "No executor selected to " f"{self.agent_name} agent",
-            #         }
-            #     )
-            # )
+            await self.emit_run_status(execution_ids, None, f"Error: No executor selected to {agent_name} agent")
             return
         if data["executor"] not in self.dispatcher.executors:
             logger.error("The selected executor not exists")
-            await self.emit(
-                "run_status",
-                json.dumps(
-                    {
-                        "action": "RUN_STATUS",
-                        "execution_ids": self.dispatcher.execution_ids,
-                        "executor_name": data["executor"],
-                        "successful": False,
-                        "running": False,
-                        "message": "Error: The selected executor "
-                        f"{data['executor']} not exists in "
-                        f"{self.dispatcher.agent_name} agent",
-                    }
-                ),
+            await self.emit_run_status(
+                execution_ids,
+                data["executor"],
+                f"Error: The selected executor {data['executor']} not exists in {agent_name} agent",
             )
             return
 
@@ -944,19 +959,10 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
 
         if not executor.enabled:
             logger.error(f"The selected executor {executor.name} is disabled")
-            await self.emit(
-                "run_status",
-                json.dumps(
-                    {
-                        "action": "RUN_STATUS",
-                        "execution_ids": self.dispatcher.execution_ids,
-                        "executor_name": executor.name,
-                        "successful": False,
-                        "running": False,
-                        "message": f"Error: The executor {executor.name} is disabled in "
-                        f"{self.dispatcher.agent_name} agent",
-                    }
-                ),
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Error: The executor {executor.name} is disabled in {agent_name} agent",
             )
             return
 
@@ -972,20 +978,12 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         )
         if not all_accepted:
             logger.error(f"Unexpected argument passed to {executor.name}" f" executor")
-            await self.dispatcher.websocket.send(
-                json.dumps(
-                    {
-                        "action": "RUN_STATUS",
-                        "execution_ids": self.dispatcher.execution_ids,
-                        "executor_name": executor.name,
-                        "running": False,
-                        "successful": False,
-                        "message": "Error: Unexpected argument(s) passed to "
-                        f"{executor.name} executor from "
-                        f"{self.dispatcher.agent_name} agent",
-                    }
-                )
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Error: Unexpected argument(s) passed to {executor.name} executor from {agent_name} agent",
             )
+            return
         mandatory_full = all(
             [
                 not executor.params[param]["mandatory"]  # All params is not mandatory
@@ -995,21 +993,12 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         )
         if not mandatory_full:
             logger.error(f"Mandatory argument not passed " f"to {executor.name} executor")
-            await self.dispatcher.websocket.send(
-                json.dumps(
-                    {
-                        "action": "RUN_STATUS",
-                        "execution_ids": self.dispatcher.execution_ids,
-                        "executor_name": executor.name,
-                        "running": False,
-                        "successful": False,
-                        "message": f"Error: Mandatory argument(s) "
-                        f"not passed to "
-                        f"{executor.name} executor from "
-                        f"{self.dispatcher.agent_name} agent",
-                    }
-                )
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Error: Mandatory argument(s) not passed to {executor.name} executor from {agent_name} agent",
             )
+            return
 
         # VALIDATE
         errors = dict()
@@ -1028,97 +1017,74 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
             for param in errors:
                 error_msg += f"\n{param} = {passed_params[param]} " f"did not validate correctly: {errors[param]}"
             logger.error(error_msg)
-            await self.emit(
-                "run_status",
-                json.dumps(
-                    {
-                        "action": "RUN_STATUS",
-                        "execution_ids": self.dispatcher.execution_ids,
-                        "executor_name": executor.name,
-                        "running": False,
-                        "successful": False,
-                        "message": error_msg,
-                    }
-                ),
+            await self.emit_run_status(execution_ids, executor.name, error_msg)
+            return
+
+        if not await executor.check_cmds():
+            # check_cmds logs why it can't run
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Error: Missing dependencies to run {executor.name} executor in {agent_name} agent",
             )
             return
 
-        if mandatory_full and all_accepted:
-            if not await executor.check_cmds():
-                # The function logs why cant run
-                return
-            logger.info(f"Running {executor.name} executor")
-            status_message = json.dumps(
-                {
-                    "action": "RUN_STATUS",
-                    "execution_ids": self.dispatcher.execution_ids,
-                    "executor_name": executor.name,
-                    "running": True,
-                    "successful": None,  # Not determined yet
-                    "message": f"Executor {executor.name} from {self.dispatcher.agent_name} started running",
-                }
+        plugin_args = data.get("plugin_args", {})
+        # Before "started running": a busy agent rejects the run without starting it
+        process = await self.dispatcher.create_process(executor, passed_params, plugin_args, execution_ids)
+        logger.info(f"Running {executor.name} executor")
+        await self.emit_run_status(
+            execution_ids,
+            executor.name,
+            f"Executor {executor.name} from {agent_name} started running",
+            running=True,
+            successful=None,  # Not determined yet
+        )
+
+        start_date = datetime.utcnow()
+        command_json = {
+            "tool": agent_name,
+            "command": executor.name,
+            "user": "",
+            "hostname": "",
+            "params": ", ".join([f"{key}={value}" for (key, value) in passed_params.items()]),
+            "import_source": "agent",
+            "start_date": start_date.isoformat(),
+        }
+        tasks = [
+            StdOutLineProcessor(
+                process,
+                self.dispatcher.session,
+                execution_ids,
+                workspaces_selected,
+                self.dispatcher.api_ssl_enabled,
+                self.dispatcher.api_kwargs,
+                command_json,
+                start_date,
+            ).process_f(),
+            StdErrLineProcessor(process).process_f(),
+        ]
+        await asyncio.gather(*tasks)
+        await process.communicate()
+        if process.returncode is None:
+            logger.error(f"Executor {executor.name} finished but returncode is None")
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Executor {executor.name} from {agent_name} failed: process returncode is None",
             )
-
-            await self.emit("run_status", status_message)
-
-            plugin_args = data.get("plugin_args", {})
-            process = await self.dispatcher.create_process(executor, passed_params, plugin_args)
-            start_date = datetime.utcnow()
-            command_json = {
-                "tool": self.dispatcher.agent_name,
-                "command": executor.name,
-                "user": "",
-                "hostname": "",
-                "params": ", ".join([f"{key}={value}" for (key, value) in passed_params.items()]),
-                "import_source": "agent",
-                "start_date": start_date.isoformat(),
-            }
-            tasks = [
-                StdOutLineProcessor(
-                    process,
-                    self.dispatcher.session,
-                    self.dispatcher.execution_ids,
-                    workspaces_selected,
-                    self.dispatcher.api_ssl_enabled,
-                    self.dispatcher.api_kwargs,
-                    command_json,
-                    start_date,
-                ).process_f(),
-                StdErrLineProcessor(process).process_f(),
-            ]
-            await asyncio.gather(*tasks)
-            await process.communicate()
-            if process.returncode is None:
-                logger.error(f"Executor {executor.name} finished but returncode is None")
-                status_message = json.dumps(
-                    {
-                        "action": "RUN_STATUS",
-                        "execution_ids": self.dispatcher.execution_ids,
-                        "executor_name": executor.name,
-                        "running": False,
-                        "successful": False,
-                        "message": f"Executor {executor.name} from {self.dispatcher.agent_name} failed: "
-                        f"process returncode is None",
-                    }
-                )
-                await self.emit("run_status", status_message)
-                return
-            if process.returncode == 0:
-                logger.info(f"Executor {executor.name} finished successfully")
-                status_message = json.dumps(
-                    {
-                        "action": "RUN_STATUS",
-                        "execution_ids": self.dispatcher.execution_ids,
-                        "executor_name": executor.name,
-                        "running": False,
-                        "successful": True,
-                        "message": f"Executor "
-                        f"{executor.name} from "
-                        f"{self.dispatcher.agent_name} finished "
-                        "successfully",
-                    }
-                )
-                await self.emit("run_status", status_message)
-                return
-            else:
-                logger.warning(f"Executor {executor.name} finished with exit code" f" {process.returncode}")
+        elif process.returncode == 0:
+            logger.info(f"Executor {executor.name} finished successfully")
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Executor {executor.name} from {agent_name} finished successfully",
+                successful=True,
+            )
+        else:
+            logger.warning(f"Executor {executor.name} finished with exit code" f" {process.returncode}")
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Executor {executor.name} from {agent_name} failed with exit code {process.returncode}",
+            )

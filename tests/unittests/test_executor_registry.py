@@ -1,3 +1,4 @@
+import asyncio
 import json
 from copy import deepcopy
 
@@ -488,6 +489,113 @@ async def test_run_rejected_with_run_status(dispatcher, executor, message):
     assert status["execution_ids"] == [7]
     assert status["successful"] is False
     assert message in status["message"]
+
+
+def run_statuses(namespace):
+    assert all(event == "run_status" for event, _ in namespace.emitted)
+    return [json.loads(data) for _, data in namespace.emitted]
+
+
+class BulkCreateSession:
+    """Plays Faraday's bulk_create, which receives each run's end"""
+
+    def __init__(self):
+        self.posted = []
+
+    async def post(self, url, json=None, **kwargs):
+        self.posted.append(json)
+        return BulkCreateResponse()
+
+
+class BulkCreateResponse:
+    status = 201
+
+
+def use_custom_cmd(dispatcher, cmd):
+    config.instance[Sections.AGENT][Sections.EXECUTORS]["custom"]["cmd"] = cmd
+    dispatcher.executors = dispatcher.registry.build_executors()
+    dispatcher.session = BulkCreateSession()
+
+
+@pytest.mark.asyncio
+async def test_run_on_busy_agent_ends_with_final_status(dispatcher, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
+    semaphore, _ = dispatcher._run_state()
+    await semaphore.acquire()
+    namespace = RecordingNamespace(dispatcher)
+
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
+
+    # Faraday never hears "started running" for a run that didn't start
+    (status,) = run_statuses(namespace)
+    assert status["execution_ids"] == [7]
+    assert status["running"] is False
+    assert status["successful"] is False
+    assert status["message"] == "agent busy"
+
+
+@pytest.mark.asyncio
+async def test_run_that_fails_to_start_ends_with_final_status(dispatcher, monkeypatch):
+    async def broken_create_process(*args, **kwargs):
+        raise OSError("fork failed")
+
+    monkeypatch.setattr(dispatcher, "create_process", broken_create_process)
+    namespace = RecordingNamespace(dispatcher)
+
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
+
+    (status,) = run_statuses(namespace)
+    assert status["execution_ids"] == [7]
+    assert status["running"] is False
+    assert status["successful"] is False
+    # The exception detail stays in the agent's log
+    assert "fork failed" not in status["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cmd, successful", [("exit 0", True), ("exit 3", False)])
+async def test_run_ends_with_final_status(dispatcher, cmd, successful):
+    use_custom_cmd(dispatcher, cmd)
+    namespace = RecordingNamespace(dispatcher)
+
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
+
+    started, final = run_statuses(namespace)
+    assert started["running"] is True
+    assert started["successful"] is None
+    assert final["execution_ids"] == [7]
+    assert final["running"] is False
+    assert final["successful"] is successful
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_report_their_own_execution_ids(dispatcher):
+    use_custom_cmd(dispatcher, "sleep 0.2")
+    namespace = RecordingNamespace(dispatcher)
+
+    await asyncio.gather(
+        *(
+            namespace.on_run({"workspaces": ["ws"], "execution_ids": [ids], "executor": "custom", "args": {}})
+            for ids in (1, 2, 3)
+        )
+    )
+
+    finals = [status for status in run_statuses(namespace) if not status["running"]]
+    assert sorted(status["execution_ids"][0] for status in finals) == [1, 2, 3]
+    assert all(status["successful"] for status in finals)
+    assert sorted(posted["execution_id"] for posted in dispatcher.session.posted) == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_run_with_unexpected_argument_ends_with_final_status(dispatcher):
+    namespace = RecordingNamespace(dispatcher)
+
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {"nope": 1}})
+
+    (status,) = run_statuses(namespace)
+    assert status["running"] is False
+    assert status["successful"] is False
+    assert "Unexpected argument" in status["message"]
 
 
 @pytest.mark.asyncio
