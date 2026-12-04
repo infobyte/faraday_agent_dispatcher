@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 import aiohttp
+import socketio
 
 from faraday_agent_dispatcher import dispatcher as dispatcher_module
 from faraday_agent_dispatcher.cli import main as cli_main
@@ -66,7 +67,21 @@ class BulkCreate:
 
 
 async def register(self, *args, **kwargs):
+    # Starting: registering with Faraday, before connecting
+    if phase == "starting":
+        reached.touch()
+        await asyncio.sleep(HOLD_SECONDS)
     self.websocket_token = "websocket-token"
+
+
+connect = socketio.AsyncClient.connect
+
+
+async def holding_connect(self, *args, **kwargs):
+    # Connecting: the handshake started but the connection doesn't exist yet, so there's nothing to disconnect
+    reached.touch()
+    await asyncio.sleep(HOLD_SECONDS)
+    await connect(self, *args, **kwargs)
 
 
 async def refresh_websocket_token(self):
@@ -89,6 +104,8 @@ async def holding_spawn(*args, **kwargs):
     return process
 
 
+if phase == "connecting":
+    socketio.AsyncClient.connect = holding_connect
 if phase == "checking":
     Executor.check_cmds = holding_checks
 if phase == "spawning":

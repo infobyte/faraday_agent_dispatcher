@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import contextlib
 import os
 import signal
 import ssl
@@ -439,6 +440,10 @@ class Dispatcher:
                 break
 
     async def run_once(self, data: str = None):
+        with self.tracking_run():
+            await self._run_once(data)
+
+    async def _run_once(self, data: str = None):
         # Each RUN runs in its own task, so its ids can't be kept in the dispatcher
         execution_ids = None
         executor = None
@@ -719,6 +724,20 @@ class Dispatcher:
     def run_slot(self) -> "RunSlot":
         return RunSlot(self)
 
+    @contextlib.contextmanager
+    def tracking_run(self):
+        """
+        The whole handler, not only while it holds a slot: a run rejected because the agent is stopping
+        must send that before stop() disconnects
+        """
+        self._run_state()
+        task = asyncio.current_task()
+        self._run_tasks.add(task)
+        try:
+            yield
+        finally:
+            self._run_tasks.discard(task)
+
     def _run_state(self):
         if not hasattr(self, "_run_semaphore"):
             try:
@@ -727,7 +746,7 @@ class Dispatcher:
                 limit = 10
             self._run_semaphore = asyncio.Semaphore(max(limit, 1))
             self._processes = set()
-            # The tasks of the runs holding a slot, which report their final status before leaving it
+            # The handlers of the runs in progress: stop() waits for them to send their final status
             self._run_tasks = set()
         return self._run_semaphore, self._processes
 
@@ -924,7 +943,6 @@ class RunSlot:
         self.dispatcher = dispatcher
         self.semaphore = None
         self.process = None
-        self.task = None
 
     async def __aenter__(self):
         self.dispatcher._reject_if_stopping()
@@ -933,15 +951,10 @@ class RunSlot:
             raise Dispatcher.AgentBusyError("agent busy")
         await semaphore.acquire()
         self.semaphore = semaphore
-        self.task = asyncio.current_task()
-        self.dispatcher._run_tasks.add(self.task)
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
-        try:
-            await self._leave(exc_type)
-        finally:
-            self.dispatcher._run_tasks.discard(self.task)
+        await self._leave(exc_type)
         return False
 
     async def _leave(self, exc_type):
@@ -975,6 +988,9 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         super().__init__(namespace=namespace)
 
     async def on_connect(self):
+        if self.dispatcher.stopping:
+            # Stopped during the handshake: joining would make Faraday send it runs
+            return
         # A reconnection can happen long after the registration, the token would be expired
         await self.dispatcher.refresh_websocket_token()
         await self.emit("join_agent", self.dispatcher.join_agent_payload())
@@ -1029,18 +1045,19 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         execution_ids = data.get("execution_ids")
         executor_name = data.get("executor")
         agent_name = self.dispatcher.agent_name
-        try:
-            await self.run_executor(data, execution_ids)
-        except Dispatcher.AgentBusyError as e:
-            logger.warning(f"Executor {executor_name} not started: {e}")
-            await self.emit_run_status(execution_ids, executor_name, str(e))
-        except Exception as e:
-            logger.error(f"Executor {executor_name} failed: {e}")
-            logger.debug("Run failed traceback", exc_info=e)
-            # Without a final status the execution stays running in Faraday
-            await self.emit_run_status(
-                execution_ids, executor_name, f"Executor {executor_name} from {agent_name} failed"
-            )
+        with self.dispatcher.tracking_run():
+            try:
+                await self.run_executor(data, execution_ids)
+            except Dispatcher.AgentBusyError as e:
+                logger.warning(f"Executor {executor_name} not started: {e}")
+                await self.emit_run_status(execution_ids, executor_name, str(e))
+            except Exception as e:
+                logger.error(f"Executor {executor_name} failed: {e}")
+                logger.debug("Run failed traceback", exc_info=e)
+                # Without a final status the execution stays running in Faraday
+                await self.emit_run_status(
+                    execution_ids, executor_name, f"Executor {executor_name} from {agent_name} failed"
+                )
 
     async def run_executor(self, data, execution_ids):
         workspaces_selected = data["workspaces"]

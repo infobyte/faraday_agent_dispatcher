@@ -116,6 +116,7 @@ async def test_disconnection_terminates_running_executors(monkeypatch):
         websocket_port = 5985
         api_ssl_enabled = False
         sigterm_received = False
+        stopping = False
 
         def __init__(self, session, store=None):
             self.sio = DisconnectedSio()

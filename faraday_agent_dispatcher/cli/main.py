@@ -122,6 +122,9 @@ async def main(
             )
 
         await dispatcher.register(token, dispatcher_id)
+        if dispatcher.stopping:
+            # Stopped while registering: close() had no connection to end, so don't open one
+            return 0 if dispatcher.sigterm_received else 1
         namespace = DispatcherNamespace(namespace="/dispatcher")
         namespace.dispatcher = dispatcher
         dispatcher.sio.register_namespace(namespace)
@@ -133,7 +136,9 @@ async def main(
 
         try:
             await dispatcher.sio.connect(uri)
-            await dispatcher.sio.wait()
+            # Stopped during the handshake, before there was a connection to end: stop() below ends it
+            if not dispatcher.stopping:
+                await dispatcher.sio.wait()
         finally:
             # A disconnection also ends the dispatcher, through the same stop as a signal
             await dispatcher.stop("disconnected")

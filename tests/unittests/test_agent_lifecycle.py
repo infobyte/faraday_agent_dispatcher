@@ -4,7 +4,8 @@ a failed bulk_create) in each phase of the run, end to end: the agent's real mai
 against a Socket.IO server that keeps the executions as Faraday does.
 
 The rules:
-- A stop the agent controls (SIGTERM, SIGINT) closes every execution with its real result, and exits with 0
+- A stop the agent controls (SIGTERM, SIGINT) closes every execution with its real result, and exits with 0,
+  also while the agent starts: it doesn't stay up serving
 - A lost connection leaves no execution pending in Faraday (it closes the ones it saw running), and the
   agent exits with 1 so its supervisor restarts it
 - No executor outlives the agent
@@ -153,6 +154,16 @@ def test_requested_stop_closes_every_execution_with_its_result(cell):
         assert "exit code" in execution["message"]
     else:
         assert execution["successful"] is True
+
+
+@pytest.mark.parametrize("cell", cells(["SIGTERM", "SIGINT"], ["starting", "connecting"]), indirect=True, ids=str)
+def test_requested_stop_while_starting_exits_without_serving(cell):
+    cell.run()
+
+    assert_agent_exits(cell, 0)
+    # Stopped before the connection existed: it never joins, so Faraday never sees it online nor sends it runs
+    assert not cell.faraday()["joined"]
+    assert cell.execution() is None
 
 
 @pytest.mark.parametrize("cell", cells(["FARADAY_ENDS_CONNECTION", "NETWORK_DROPS"], PHASES), indirect=True, ids=str)

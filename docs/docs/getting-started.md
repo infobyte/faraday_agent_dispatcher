@@ -358,7 +358,8 @@ When the agent stops or loses the connection with Faraday, it ends the executors
 `SIGTERM`, and `SIGKILL` 5 seconds later if they haven't stopped.
 
 - On `SIGTERM` or `SIGINT` (Ctrl-C) the agent rejects new runs with the message `agent stopping`, waits up to
-  5 seconds for the runs it ended to report their final status, disconnects and exits with code 0.
+  5 seconds for the runs it ended to report their final status, disconnects and exits with code 0. While it's
+  still starting, it exits without connecting once the registration step returns.
 - When the connection is lost (Faraday ends it, or the network drops), the agent can't report anymore: Faraday
   closes the runs it had as running with the message `Execution terminated due to agent disconnection.`, even
   one whose executor had just finished. The agent exits with code 1 instead of reconnecting, so its supervisor
