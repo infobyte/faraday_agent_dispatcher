@@ -1,7 +1,9 @@
 import asyncio
 import json
+import sys
 from copy import deepcopy
 
+import aiohttp
 import pytest
 
 from faraday_agent_dispatcher import config, executor_registry
@@ -636,6 +638,125 @@ async def test_websocket_run_failing_before_selecting_the_executor_reports_it(di
     (status,) = dispatcher.websocket.sent
     assert status["successful"] is False
     assert status["execution_ids"] is None
+
+
+class UnreachableFaradaySession:
+    async def post(self, *args, **kwargs):
+        # Meanwhile the executor fills the pipe and the reader's buffer, which pauses reading
+        await asyncio.sleep(0.5)
+        raise aiohttp.ClientConnectionError("Faraday unreachable")
+
+
+# A result line, whose bulk_create fails, then more output than the pipe and the reader's buffer hold
+FLOODING_EXECUTOR = (
+    sys.executable + ' -c \'import sys; print("{}", flush=True); sys.stdout.write("x" * 300000 + "\\n")\''
+)
+
+
+async def slot_released(dispatcher):
+    semaphore, processes = dispatcher._run_state()
+    for _ in range(200):
+        if not semaphore.locked() and not processes:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+def count_dependency_checks(dispatcher, monkeypatch, result=True):
+    running = {"now": 0, "peak": 0}
+
+    async def check_cmds():
+        running["now"] += 1
+        running["peak"] = max(running["peak"], running["now"])
+        await asyncio.sleep(0.2)
+        running["now"] -= 1
+        return result
+
+    monkeypatch.setattr(dispatcher.executors["custom"], "check_cmds", check_cmds)
+    return running
+
+
+@pytest.mark.asyncio
+async def test_run_failing_after_start_ends_the_executor_and_frees_its_slot(dispatcher, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
+    use_custom_cmd(dispatcher, FLOODING_EXECUTOR)
+    dispatcher.session = UnreachableFaradaySession()
+    namespace = RecordingNamespace(dispatcher)
+
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
+
+    started, final = run_statuses(namespace)
+    assert started["running"] is True
+    assert final["running"] is False
+    assert final["successful"] is False
+    # Nobody reads its output anymore: left alive, it would block holding the slot
+    assert await slot_released(dispatcher)
+
+
+@pytest.mark.asyncio
+async def test_websocket_run_failing_after_start_ends_the_executor_and_frees_its_slot(dispatcher, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
+    use_custom_cmd(dispatcher, FLOODING_EXECUTOR)
+    dispatcher.session = UnreachableFaradaySession()
+    dispatcher.websocket = RecordingWebsocket()
+
+    await dispatcher.run_once(run_message([7]))
+
+    assert dispatcher.websocket.sent[-1]["successful"] is False
+    assert await slot_released(dispatcher)
+
+
+@pytest.mark.asyncio
+async def test_dependency_checks_count_toward_the_limit(dispatcher, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "2")
+    use_custom_cmd(dispatcher, "exit 0")
+    checks = count_dependency_checks(dispatcher, monkeypatch)
+    namespace = RecordingNamespace(dispatcher)
+
+    await asyncio.gather(
+        *(
+            namespace.on_run({"workspaces": ["ws"], "execution_ids": [ids], "executor": "custom", "args": {}})
+            for ids in range(10)
+        )
+    )
+
+    # The checks spawn processes too, a RUN flood must not run them past the limit
+    assert checks["peak"] == 2
+    statuses = run_statuses(namespace)
+    assert len([status for status in statuses if status["message"] == "agent busy"]) == 8
+    assert len([status for status in statuses if status["successful"] is True]) == 2
+
+
+@pytest.mark.asyncio
+async def test_websocket_dependency_checks_count_toward_the_limit(dispatcher, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "2")
+    use_custom_cmd(dispatcher, "exit 0")
+    checks = count_dependency_checks(dispatcher, monkeypatch)
+    dispatcher.websocket = RecordingWebsocket()
+
+    await asyncio.gather(*(dispatcher.run_once(run_message([ids])) for ids in range(10)))
+
+    assert checks["peak"] == 2
+    assert len([status for status in dispatcher.websocket.sent if status.get("message") == "agent busy"]) == 8
+
+
+@pytest.mark.asyncio
+async def test_failed_dependency_check_frees_its_slot(dispatcher, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
+    use_custom_cmd(dispatcher, "exit 0")
+    count_dependency_checks(dispatcher, monkeypatch, result=False)
+    namespace = RecordingNamespace(dispatcher)
+
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
+    monkeypatch.undo()
+    monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [8], "executor": "custom", "args": {}})
+
+    failed_check, started, final = run_statuses(namespace)
+    assert "Missing dependencies" in failed_check["message"]
+    assert started["running"] is True
+    assert final["execution_ids"] == [8]
+    assert final["successful"] is True
 
 
 @pytest.mark.asyncio

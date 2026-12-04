@@ -18,6 +18,11 @@ def bare_dispatcher():
     return Dispatcher.__new__(Dispatcher)
 
 
+async def spawn(dispatcher):
+    async with dispatcher.run_slot() as slot:
+        return await dispatcher.create_process(sleeping_executor(), {}, {}, slot)
+
+
 @pytest.mark.parametrize("value, limit", [(None, 10), ("3", 3), ("not a number", 10), ("0", 1), ("-5", 1)])
 def test_limit_from_the_environment(monkeypatch, value, limit):
     if value is None:
@@ -35,11 +40,11 @@ async def test_runs_over_the_limit_are_rejected_until_one_ends(monkeypatch):
     monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "2")
     dispatcher = bare_dispatcher()
     try:
-        first = await dispatcher.create_process(sleeping_executor(), {}, {})
-        await dispatcher.create_process(sleeping_executor(), {}, {})
+        first = await spawn(dispatcher)
+        await spawn(dispatcher)
 
         with pytest.raises(Dispatcher.AgentBusyError):
-            await dispatcher.create_process(sleeping_executor(), {}, {})
+            await spawn(dispatcher)
 
         # The whole group: killing only the shell leaves sleep holding the pipes
         os.killpg(first.pid, signal.SIGKILL)
@@ -50,7 +55,7 @@ async def test_runs_over_the_limit_are_rejected_until_one_ends(monkeypatch):
                 break
             await asyncio.sleep(0.01)
 
-        await dispatcher.create_process(sleeping_executor(), {}, {})
+        await spawn(dispatcher)
     finally:
         await dispatcher.terminate_processes(timeout=5)
 
@@ -59,17 +64,16 @@ async def test_runs_over_the_limit_are_rejected_until_one_ends(monkeypatch):
 async def test_failed_spawn_frees_its_slot(monkeypatch):
     monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
     dispatcher = bare_dispatcher()
-    spawn = asyncio.create_subprocess_shell
 
     async def broken_spawn(*args, **kwargs):
         raise OSError("fork failed")
 
-    monkeypatch.setattr(dispatcher_module.asyncio, "create_subprocess_shell", broken_spawn)
-    with pytest.raises(OSError):
-        await dispatcher.create_process(sleeping_executor(), {}, {})
-    monkeypatch.setattr(dispatcher_module.asyncio, "create_subprocess_shell", spawn)
+    with monkeypatch.context() as broken:
+        broken.setattr(dispatcher_module.asyncio, "create_subprocess_shell", broken_spawn)
+        with pytest.raises(OSError):
+            await spawn(dispatcher)
 
     try:
-        await dispatcher.create_process(sleeping_executor(), {}, {})
+        await spawn(dispatcher)
     finally:
         await dispatcher.terminate_processes(timeout=5)

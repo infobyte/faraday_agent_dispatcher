@@ -71,6 +71,8 @@ logger = logging.get_logger()
 
 # Checking every manifest's dependencies takes seconds, reconnections reuse the result
 CAPABILITIES_CACHE_SECONDS = 600
+# What's left in a killed executor's pipes is small, reading it can't take long
+PIPES_DRAIN_SECONDS = 5
 
 logging.setup_logging()
 
@@ -584,96 +586,100 @@ class Dispatcher:
                     return
 
                 if mandatory_full and all_accepted:
-                    if not await executor.check_cmds():
-                        # The function logs why cant run
-                        return
-                    running_msg = f"Running {executor.name} executor from " f"{self.agent_name} agent"
-                    logger.info(f"Running {executor.name} executor")
+                    # Taken before the dependency checks, which also spawn processes
+                    async with self.run_slot() as slot:
+                        if not await executor.check_cmds():
+                            # The function logs why cant run
+                            return
+                        running_msg = f"Running {executor.name} executor from " f"{self.agent_name} agent"
+                        logger.info(f"Running {executor.name} executor")
 
-                    #                TODO move all checks to another function
-                    plugin_args = data_dict.get("plugin_args", {})
-                    process = await self.create_process(executor, passed_params, plugin_args)
-                    start_date = datetime.utcnow()
-                    command_json = {
-                        "tool": self.agent_name,
-                        "command": executor.name,
-                        "user": "",
-                        "hostname": "",
-                        "params": ", ".join([f"{key}={value}" for (key, value) in passed_params.items()]),
-                        "import_source": "agent",
-                        "start_date": start_date.isoformat(),
-                    }
-                    tasks = [
-                        StdOutLineProcessor(
-                            process,
-                            self.session,
-                            execution_ids,
-                            workspaces_selected,
-                            self.api_ssl_enabled,
-                            self.api_kwargs,
-                            command_json,
-                            start_date,
-                        ).process_f(),
-                        StdErrLineProcessor(process).process_f(),
-                    ]
-                    await self.websocket.send(
-                        json.dumps(
-                            {
-                                "action": "RUN_STATUS",
-                                "execution_ids": execution_ids,
-                                "executor_name": executor.name,
-                                "running": True,
-                                "message": running_msg,
-                            }
-                        )
-                    )
-                    await asyncio.gather(*tasks)
-                    await process.communicate()
-                    if process.returncode is None:
-                        logger.error(f"Executor {executor.name} finished but returncode is None")
+                        #                TODO move all checks to another function
+                        plugin_args = data_dict.get("plugin_args", {})
+                        process = await self.create_process(executor, passed_params, plugin_args, slot)
+                        start_date = datetime.utcnow()
+                        command_json = {
+                            "tool": self.agent_name,
+                            "command": executor.name,
+                            "user": "",
+                            "hostname": "",
+                            "params": ", ".join([f"{key}={value}" for (key, value) in passed_params.items()]),
+                            "import_source": "agent",
+                            "start_date": start_date.isoformat(),
+                        }
+                        tasks = [
+                            StdOutLineProcessor(
+                                process,
+                                self.session,
+                                execution_ids,
+                                workspaces_selected,
+                                self.api_ssl_enabled,
+                                self.api_kwargs,
+                                command_json,
+                                start_date,
+                            ).process_f(),
+                            StdErrLineProcessor(process).process_f(),
+                        ]
                         await self.websocket.send(
                             json.dumps(
                                 {
                                     "action": "RUN_STATUS",
                                     "execution_ids": execution_ids,
                                     "executor_name": executor.name,
-                                    "running": False,
-                                    "successful": False,
-                                    "message": f"Executor {executor.name} from {self.agent_name} failed: "
-                                    f"process returncode is None",
+                                    "running": True,
+                                    "message": running_msg,
                                 }
                             )
                         )
-                        return
-                    if process.returncode == 0:
-                        logger.info(f"Executor {executor.name} finished successfully")
-                        await self.websocket.send(
-                            json.dumps(
-                                {
-                                    "action": "RUN_STATUS",
-                                    "execution_ids": execution_ids,
-                                    "executor_name": executor.name,
-                                    "successful": True,
-                                    "message": f"Executor "
-                                    f"{executor.name} from "
-                                    f"{self.agent_name} finished "
-                                    "successfully",
-                                }
+                        await read_output(*tasks)
+                        await process.communicate()
+                        if process.returncode is None:
+                            logger.error(f"Executor {executor.name} finished but returncode is None")
+                            await self.websocket.send(
+                                json.dumps(
+                                    {
+                                        "action": "RUN_STATUS",
+                                        "execution_ids": execution_ids,
+                                        "executor_name": executor.name,
+                                        "running": False,
+                                        "successful": False,
+                                        "message": f"Executor {executor.name} from {self.agent_name} failed: "
+                                        f"process returncode is None",
+                                    }
+                                )
                             )
-                        )
-                    else:
-                        logger.warning(f"Executor {executor.name} finished with exit code" f" {process.returncode}")
-                        await self.websocket.send(
-                            json.dumps(
-                                {
-                                    "action": "RUN_STATUS",
-                                    "execution_ids": execution_ids,
-                                    "executor_name": executor.name,
-                                    "successful": False,
-                                    "message": f"Executor {executor.name} " f"from {self.agent_name} failed",
-                                }
+                            return
+                        if process.returncode == 0:
+                            logger.info(f"Executor {executor.name} finished successfully")
+                            await self.websocket.send(
+                                json.dumps(
+                                    {
+                                        "action": "RUN_STATUS",
+                                        "execution_ids": execution_ids,
+                                        "executor_name": executor.name,
+                                        "successful": True,
+                                        "message": f"Executor "
+                                        f"{executor.name} from "
+                                        f"{self.agent_name} finished "
+                                        "successfully",
+                                    }
+                                )
                             )
-                        )
+                        else:
+                            logger.warning(
+                                f"Executor {executor.name} finished with exit code" f" {process.returncode}"
+                            )
+                            await self.websocket.send(
+                                json.dumps(
+                                    {
+                                        "action": "RUN_STATUS",
+                                        "execution_ids": execution_ids,
+                                        "executor_name": executor.name,
+                                        "successful": False,
+                                        "message": f"Executor {executor.name} " f"from {self.agent_name} failed",
+                                    }
+                                )
+                            )
         except Dispatcher.AgentBusyError:
             logger.warning(f"Executor {executor.name} not started: agent busy")
             await self.websocket.send(
@@ -705,6 +711,9 @@ class Dispatcher:
     class AgentBusyError(Exception):
         pass
 
+    def run_slot(self) -> "RunSlot":
+        return RunSlot(self)
+
     def _run_state(self):
         if not hasattr(self, "_run_semaphore"):
             try:
@@ -723,7 +732,7 @@ class Dispatcher:
             processes.discard(process)
             semaphore.release()
 
-    async def create_process(self, executor: Executor, args: dict, plugin_args: dict):
+    async def create_process(self, executor: Executor, args: dict, plugin_args: dict, slot: "RunSlot"):
         env = os.environ.copy()
         # Executor Variables
         if isinstance(args, dict):
@@ -748,27 +757,22 @@ class Dispatcher:
         command = executor.cmd
         if command.endswith(".py") and executor.repo_executor:
             command = f"{sys.executable} {command}"
-        semaphore, processes = self._run_state()
-        if semaphore.locked():
-            raise Dispatcher.AgentBusyError("agent busy")
-        await semaphore.acquire()
-        try:
-            process = await asyncio.create_subprocess_shell(
-                command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                limit=executor.max_size,
-                # If the config is not set, use async.io default
-                # dash doesn't exec the command, so the executor is the shell's child: its own
-                # process group lets terminate_processes reach both
-                start_new_session=True,
-            )
-        except BaseException:
-            semaphore.release()
-            raise
+        _, processes = self._run_state()
+        process = await asyncio.create_subprocess_shell(
+            command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            limit=executor.max_size,
+            # If the config is not set, use async.io default
+            # dash doesn't exec the command, so the executor is the shell's child: its own
+            # process group lets terminate_processes reach both
+            start_new_session=True,
+        )
+        # From here on the process holds the slot until it ends
+        slot.process = process
         processes.add(process)
-        asyncio.ensure_future(self._release_when_done(process, semaphore, processes))
+        asyncio.ensure_future(self._release_when_done(process, slot.semaphore, processes))
         return process
 
     @staticmethod
@@ -780,9 +784,11 @@ class Dispatcher:
             return False
         return True
 
-    async def terminate_processes(self, timeout=5):
+    async def terminate_processes(self, timeout=5, processes=None):
+        if processes is None:
+            processes = getattr(self, "_processes", None) or ()
         # Each run is a session whose id is the shell's pid
-        groups = [process.pid for process in getattr(self, "_processes", None) or ()]
+        groups = [process.pid for process in processes]
         groups = [pgid for pgid in groups if self._signal_group(pgid, signal.SIGTERM)]
         # The shell dies right away, the executor gets the grace period to stop
         deadline = time.monotonic() + timeout
@@ -879,6 +885,52 @@ class Dispatcher:
                                 f" is not defined in config file."
                                 f"{Bcolors.ENDC}"
                             )
+
+
+class RunSlot:
+    """
+    One of the agent's concurrent runs, from its dependency checks until its executor ends. Once
+    created, the executor's process holds it; a failure after that ends the process, or it would
+    keep the slot with nobody reading its output.
+    """
+
+    def __init__(self, dispatcher: Dispatcher):
+        self.dispatcher = dispatcher
+        self.semaphore = None
+        self.process = None
+
+    async def __aenter__(self):
+        semaphore, _ = self.dispatcher._run_state()
+        if semaphore.locked():
+            raise Dispatcher.AgentBusyError("agent busy")
+        await semaphore.acquire()
+        self.semaphore = semaphore
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self.process is None:
+            self.semaphore.release()
+        elif exc_type is not None:
+            await self.dispatcher.terminate_processes(processes=[self.process])
+            # The slot is released by process.wait(), which only returns once its pipes are read to
+            # the end: a reader paused on a full buffer would hold it after the process died
+            try:
+                await asyncio.wait_for(self.process.communicate(), timeout=PIPES_DRAIN_SECONDS)
+            except Exception as e:
+                logger.warning("Could not read the output of a failed run to the end", exc_info=e)
+        return False
+
+
+async def read_output(*readers):
+    """If a reader fails, the other one stops too, so a failed run can drain the pipes"""
+    tasks = [asyncio.ensure_future(reader) for reader in readers]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class DispatcherNamespace(socketio.AsyncClientNamespace):
@@ -1023,71 +1075,73 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
             await self.emit_run_status(execution_ids, executor.name, error_msg)
             return
 
-        if not await executor.check_cmds():
-            # check_cmds logs why it can't run
-            await self.emit_run_status(
-                execution_ids,
-                executor.name,
-                f"Error: Missing dependencies to run {executor.name} executor in {agent_name} agent",
-            )
-            return
+        # Taken before the dependency checks, which also spawn processes
+        async with self.dispatcher.run_slot() as slot:
+            if not await executor.check_cmds():
+                # check_cmds logs why it can't run
+                await self.emit_run_status(
+                    execution_ids,
+                    executor.name,
+                    f"Error: Missing dependencies to run {executor.name} executor in {agent_name} agent",
+                )
+                return
 
-        plugin_args = data.get("plugin_args", {})
-        # Before "started running": a busy agent rejects the run without starting it
-        process = await self.dispatcher.create_process(executor, passed_params, plugin_args)
-        logger.info(f"Running {executor.name} executor")
-        await self.emit_run_status(
-            execution_ids,
-            executor.name,
-            f"Executor {executor.name} from {agent_name} started running",
-            running=True,
-            successful=None,  # Not determined yet
-        )
+            plugin_args = data.get("plugin_args", {})
+            # Before "started running": a busy agent rejects the run without starting it
+            process = await self.dispatcher.create_process(executor, passed_params, plugin_args, slot)
+            logger.info(f"Running {executor.name} executor")
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Executor {executor.name} from {agent_name} started running",
+                running=True,
+                successful=None,  # Not determined yet
+            )
 
-        start_date = datetime.utcnow()
-        command_json = {
-            "tool": agent_name,
-            "command": executor.name,
-            "user": "",
-            "hostname": "",
-            "params": ", ".join([f"{key}={value}" for (key, value) in passed_params.items()]),
-            "import_source": "agent",
-            "start_date": start_date.isoformat(),
-        }
-        tasks = [
-            StdOutLineProcessor(
-                process,
-                self.dispatcher.session,
-                execution_ids,
-                workspaces_selected,
-                self.dispatcher.api_ssl_enabled,
-                self.dispatcher.api_kwargs,
-                command_json,
-                start_date,
-            ).process_f(),
-            StdErrLineProcessor(process).process_f(),
-        ]
-        await asyncio.gather(*tasks)
-        await process.communicate()
-        if process.returncode is None:
-            logger.error(f"Executor {executor.name} finished but returncode is None")
-            await self.emit_run_status(
-                execution_ids,
-                executor.name,
-                f"Executor {executor.name} from {agent_name} failed: process returncode is None",
-            )
-        elif process.returncode == 0:
-            logger.info(f"Executor {executor.name} finished successfully")
-            await self.emit_run_status(
-                execution_ids,
-                executor.name,
-                f"Executor {executor.name} from {agent_name} finished successfully",
-                successful=True,
-            )
-        else:
-            logger.warning(f"Executor {executor.name} finished with exit code" f" {process.returncode}")
-            await self.emit_run_status(
-                execution_ids,
-                executor.name,
-                f"Executor {executor.name} from {agent_name} failed with exit code {process.returncode}",
-            )
+            start_date = datetime.utcnow()
+            command_json = {
+                "tool": agent_name,
+                "command": executor.name,
+                "user": "",
+                "hostname": "",
+                "params": ", ".join([f"{key}={value}" for (key, value) in passed_params.items()]),
+                "import_source": "agent",
+                "start_date": start_date.isoformat(),
+            }
+            tasks = [
+                StdOutLineProcessor(
+                    process,
+                    self.dispatcher.session,
+                    execution_ids,
+                    workspaces_selected,
+                    self.dispatcher.api_ssl_enabled,
+                    self.dispatcher.api_kwargs,
+                    command_json,
+                    start_date,
+                ).process_f(),
+                StdErrLineProcessor(process).process_f(),
+            ]
+            await read_output(*tasks)
+            await process.communicate()
+            if process.returncode is None:
+                logger.error(f"Executor {executor.name} finished but returncode is None")
+                await self.emit_run_status(
+                    execution_ids,
+                    executor.name,
+                    f"Executor {executor.name} from {agent_name} failed: process returncode is None",
+                )
+            elif process.returncode == 0:
+                logger.info(f"Executor {executor.name} finished successfully")
+                await self.emit_run_status(
+                    execution_ids,
+                    executor.name,
+                    f"Executor {executor.name} from {agent_name} finished successfully",
+                    successful=True,
+                )
+            else:
+                logger.warning(f"Executor {executor.name} finished with exit code" f" {process.returncode}")
+                await self.emit_run_status(
+                    execution_ids,
+                    executor.name,
+                    f"Executor {executor.name} from {agent_name} failed with exit code {process.returncode}",
+                )

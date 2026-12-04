@@ -29,7 +29,8 @@ def bare_dispatcher():
 
 
 async def start(dispatcher, code):
-    process = await dispatcher.create_process(executor(code), {}, {})
+    async with dispatcher.run_slot() as slot:
+        process = await dispatcher.create_process(executor(code), {}, {}, slot)
     assert await process.stdout.readline() == b"started\n"
     pid = int(await process.stdout.readline())
     assert pid != process.pid
