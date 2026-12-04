@@ -27,7 +27,7 @@ def build_command(output_path: Path):
 
     if domain_list:
         domain_file = output_path.parent / "domains.txt"
-        domain_file.write_text("\n".join(json.loads(domain_list)))
+        domain_file.write_text("\n".join(str(domain) for domain in json.loads(domain_list)))
         cmd += ["-dL", str(domain_file)]
     else:
         cmd += ["-d", domain]

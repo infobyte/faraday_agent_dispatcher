@@ -38,7 +38,8 @@ def command_create(target_list):
     #                f'{os.environ.get("EXECUTOR_CONFIG_HOST_TIMEOUT")}')
 
     port_list = my_envs.get("EXECUTOR_CONFIG_PORT_LIST")
-    port_list_string = ",".join(json.loads(port_list)) if port_list else None
+    # The dispatcher's list validation also accepts numbers, e.g. [80, 443]
+    port_list_string = ",".join(str(port) for port in json.loads(port_list)) if port_list else None
     cmd += "" if not port_list_string else ["-p", f"{port_list_string}"]
 
     top_ports = my_envs.get("EXECUTOR_CONFIG_TOP_PORTS")
@@ -76,6 +77,7 @@ def main():
 
     urls = []
     for target in target_list:
+        target = str(target)
         url = urlparse(target)
         if url.scheme:
             urls.append(url.hostname)
