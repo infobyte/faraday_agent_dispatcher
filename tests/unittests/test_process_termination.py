@@ -123,11 +123,11 @@ async def test_disconnection_terminates_running_executors(monkeypatch):
         async def register(self, token, dispatcher_id):
             pass
 
-        async def terminate_processes(self):
-            terminated.append(True)
+        async def stop(self, reason):
+            terminated.append(reason)
 
     monkeypatch.setattr(cli_main, "process_config_file", lambda *args, **kwargs: object())
     monkeypatch.setattr(cli_main, "Dispatcher", FakeDispatcher)
 
     assert await cli_main.main(None, cli_main.logging.get_logger(), None) == 1
-    assert terminated == [True]
+    assert terminated == ["disconnected"]

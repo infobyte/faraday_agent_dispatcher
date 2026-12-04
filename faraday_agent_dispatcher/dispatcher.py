@@ -111,7 +111,8 @@ class Dispatcher:
         self._available_executors = None
         self._available_executors_at = 0.0
         self.ws_ssl_enabled = self.api_ssl_enabled = config.instance[Sections.SERVER].get("ssl", False)
-        self.sio = socketio.AsyncClient()
+        # engineio would take SIGINT and drop the connection without close(): the runs wouldn't report
+        self.sio = socketio.AsyncClient(handle_sigint=False)
         ssl_cert_path = config.instance[Sections.SERVER].get("ssl_cert", None)
         ssl_ignore = config.instance[Sections.SERVER].get("ssl_ignore", False)
         if not Path(ssl_cert_path).exists():
@@ -124,7 +125,7 @@ class Dispatcher:
                 self.ws_kwargs = {"ssl": ssl_cert_context}
                 connector = aiohttp.TCPConnector(ssl=ssl_cert_context)
                 http_session = aiohttp.ClientSession(connector=connector)
-                self.sio = socketio.AsyncClient(http_session=http_session)
+                self.sio = socketio.AsyncClient(http_session=http_session, handle_sigint=False)
             else:
                 if ssl_ignore or "HTTPS_PROXY" in os.environ:
                     logger.info(f"ssl_ignore config is {ssl_ignore}")
@@ -137,7 +138,7 @@ class Dispatcher:
                     self.ws_kwargs = {"ssl": ignore_ssl_context}
                     connector = aiohttp.TCPConnector(ssl=ignore_ssl_context)
                     http_session = aiohttp.ClientSession(connector=connector)
-                    self.sio = socketio.AsyncClient(http_session=http_session)
+                    self.sio = socketio.AsyncClient(http_session=http_session, handle_sigint=False)
                 else:
                     self.api_kwargs: Dict[str, object] = {}
                     self.ws_kwargs: Dict[str, object] = {}
@@ -149,6 +150,8 @@ class Dispatcher:
             Dispatcher.TaskLabels.CONNECTION_CHECK: [],
         }
         self.sigterm_received = False
+        # Set by stop(), on a signal or when main ends: runs that didn't spawn their executor yet are rejected
+        self.stopping = False
 
     async def reset_websocket_token(self):
         # I'm built so I ask for websocket token
@@ -784,7 +787,7 @@ class Dispatcher:
         return process
 
     def _reject_if_stopping(self):
-        if getattr(self, "sigterm_received", False):
+        if getattr(self, "stopping", False):
             raise Dispatcher.AgentBusyError("agent stopping")
 
     @staticmethod
@@ -811,20 +814,25 @@ class Dispatcher:
             self._signal_group(pgid, signal.SIGKILL)
 
     async def close(self, signal):
+        """SIGTERM and SIGINT: a requested stop, the agent exits with 0"""
         self.sigterm_received = True
+        await self.stop(f"{signal} received")
+
+    async def stop(self, reason: str):
+        self.stopping = True
         if self.websocket and self.websocket.open:
             await self.websocket.send(
                 json.dumps(
                     {
                         "action": "LEAVE_AGENT",
                         "token": self.websocket_token,
-                        "reason": f"{signal} received",
+                        "reason": reason,
                     }
                 )
             )
             for task in self.executor_tasks[Dispatcher.TaskLabels.EXECUTOR]:
                 task.cancel()
-            await self.websocket.close(code=1000, reason=f"{signal} received")
+            await self.websocket.close(code=1000, reason=reason)
         await self.terminate_processes()
         self._run_state()
         if self._run_tasks:
@@ -995,6 +1003,13 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         await self.disconnect()
 
     async def emit_run_status(self, execution_ids, executor_name, message, running=False, successful=False):
+        try:
+            await self._emit_run_status(execution_ids, executor_name, message, running, successful)
+        except socketio.exceptions.BadNamespaceError:
+            # Faraday closes the executions it saw running when the agent disconnects
+            logger.warning(f"Not connected, the status of executions {execution_ids} was not sent: {message}")
+
+    async def _emit_run_status(self, execution_ids, executor_name, message, running, successful):
         await self.emit(
             "run_status",
             json.dumps(
@@ -1110,6 +1125,15 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
 
         # Taken before the dependency checks, which also spawn processes
         async with self.dispatcher.run_slot() as slot:
+            # Running from now on: if the connection is lost before the executor starts, Faraday's
+            # disconnect handler closes the executions it saw running, not the ones still pending
+            await self.emit_run_status(
+                execution_ids,
+                executor.name,
+                f"Executor {executor.name} from {agent_name} accepted, checking its dependencies",
+                running=True,
+                successful=None,
+            )
             if not await executor.check_cmds():
                 # check_cmds logs why it can't run
                 await self.emit_run_status(

@@ -118,7 +118,7 @@ async def main(
         for signame in ("SIGINT", "SIGTERM"):
             loop.add_signal_handler(
                 getattr(signal, signame),
-                lambda: asyncio.ensure_future(dispatcher.close(signame)),
+                lambda signame=signame: asyncio.ensure_future(dispatcher.close(signame)),
             )
 
         await dispatcher.register(token, dispatcher_id)
@@ -135,8 +135,8 @@ async def main(
             await dispatcher.sio.connect(uri)
             await dispatcher.sio.wait()
         finally:
-            # A disconnection also ends the dispatcher: running executors could no longer report
-            await dispatcher.terminate_processes()
+            # A disconnection also ends the dispatcher, through the same stop as a signal
+            await dispatcher.stop("disconnected")
 
     return 0 if dispatcher.sigterm_received else 1
 

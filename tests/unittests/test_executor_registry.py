@@ -501,6 +501,13 @@ def run_statuses(namespace):
     return [json.loads(data) for _, data in namespace.emitted]
 
 
+def assert_accepted(status):
+    # Sent when the run takes its slot, so Faraday closes it if the connection is lost before it ends
+    assert status["running"] is True
+    assert status["successful"] is None
+    assert "accepted" in status["message"]
+
+
 class BulkCreateSession:
     """Plays Faraday's bulk_create, which receives each run's end"""
 
@@ -549,7 +556,8 @@ async def test_run_that_fails_to_start_ends_with_final_status(dispatcher, monkey
 
     await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
 
-    (status,) = run_statuses(namespace)
+    accepted, status = run_statuses(namespace)
+    assert_accepted(accepted)
     assert status["execution_ids"] == [7]
     assert status["running"] is False
     assert status["successful"] is False
@@ -565,7 +573,8 @@ async def test_run_ends_with_final_status(dispatcher, cmd, successful):
 
     await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
 
-    started, final = run_statuses(namespace)
+    accepted, started, final = run_statuses(namespace)
+    assert_accepted(accepted)
     assert started["running"] is True
     assert started["successful"] is None
     assert final["execution_ids"] == [7]
@@ -692,7 +701,8 @@ async def test_run_failing_after_start_ends_the_executor_and_frees_its_slot(disp
 
     await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
 
-    started, final = run_statuses(namespace)
+    accepted, started, final = run_statuses(namespace)
+    assert_accepted(accepted)
     assert started["running"] is True
     assert final["running"] is False
     assert final["successful"] is False
@@ -759,7 +769,9 @@ async def test_failed_dependency_check_frees_its_slot(dispatcher, monkeypatch):
     monkeypatch.setenv("DISPATCHER_MAX_CONCURRENT_RUNS", "1")
     await namespace.on_run({"workspaces": ["ws"], "execution_ids": [8], "executor": "custom", "args": {}})
 
-    failed_check, started, final = run_statuses(namespace)
+    accepted, failed_check, _, started, final = run_statuses(namespace)
+    assert_accepted(accepted)
+    assert failed_check["running"] is False
     assert "Missing dependencies" in failed_check["message"]
     assert started["running"] is True
     assert final["execution_ids"] == [8]
@@ -907,7 +919,8 @@ async def connected_agent(store, monkeypatch, faraday_socketio):
     dispatcher.waiting = asyncio.ensure_future(dispatcher.sio.wait())
     # sio.wait() returns when engineio's read loop ends, after a fixed one second sleep
     dispatcher.engineio_loop = dispatcher.sio.eio.read_loop_task
-    assert (await faraday_socketio.next_status())["running"] is True
+    assert_accepted(await faraday_socketio.next_status())
+    assert "started running" in (await faraday_socketio.next_status())["message"]
     yield dispatcher
     if dispatcher.sio.connected:
         await dispatcher.sio.disconnect()
@@ -1000,7 +1013,8 @@ async def test_run_in_its_dependency_checks_on_sigterm_is_rejected(dispatcher, m
     )
 
     # close() had already ended the executors: this one must not start after it
-    (status,) = run_statuses(namespace)
+    accepted, status = run_statuses(namespace)
+    assert_accepted(accepted)
     assert status["execution_ids"] == [7]
     assert status["running"] is False
     assert status["message"] == "agent stopping"
@@ -1028,15 +1042,16 @@ async def test_executor_spawned_during_sigterm_is_ended(dispatcher, monkeypatch)
 
     async def spawn_while_stopping(*args, **kwargs):
         process = await spawn(*args, **kwargs)
-        # close() ran while the process started, before the dispatcher knew of it
-        dispatcher.sigterm_received = True
+        # stop() ran while the process started, before the dispatcher knew of it
+        dispatcher.stopping = True
         return process
 
     monkeypatch.setattr(dispatcher_module.asyncio, "create_subprocess_shell", spawn_while_stopping)
 
     await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
 
-    (status,) = run_statuses(namespace)
+    accepted, status = run_statuses(namespace)
+    assert_accepted(accepted)
     assert status["message"] == "agent stopping"
     assert await slot_released(dispatcher)
 
