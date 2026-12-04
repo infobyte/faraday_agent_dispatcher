@@ -5,6 +5,8 @@ from copy import deepcopy
 
 import aiohttp
 import pytest
+import socketio
+from aiohttp import web
 
 from faraday_agent_dispatcher import config, executor_registry
 from faraday_agent_dispatcher.config import Sections
@@ -841,6 +843,128 @@ async def test_remote_config_over_socketio(store, monkeypatch):
     finally:
         await dispatcher.sio.disconnect()
         await runner.cleanup()
+
+
+class FaradaySocketIO:
+    """
+    A real Socket.IO server playing Faraday's role, which starts a run when the agent joins. Its long
+    ping makes a stuck engineio write loop hang sio.wait() for a minute, instead of a few seconds.
+    """
+
+    def __init__(self):
+        self.server = socketio.AsyncServer(async_mode="aiohttp", ping_interval=60, ping_timeout=60)
+        self.statuses = asyncio.Queue()
+        self.sids = []
+        self.server.on("join_agent", self.join_agent, namespace="/dispatcher")
+        self.server.on("run_status", self.run_status, namespace="/dispatcher")
+
+    async def join_agent(self, sid, data):
+        self.sids.append(sid)
+        run = {"execution_ids": [7], "workspaces": ["ws"], "executor": "custom", "args": {}}
+        await self.server.emit("run", run, to=sid, namespace="/dispatcher")
+
+    async def run_status(self, sid, data):
+        await self.statuses.put(json.loads(data))
+
+    async def next_status(self):
+        return await asyncio.wait_for(self.statuses.get(), timeout=10)
+
+    async def start(self):
+        app = web.Application()
+        self.server.attach(app)
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        return f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+
+
+@pytest.fixture
+async def faraday_socketio():
+    faraday = FaradaySocketIO()
+    yield faraday
+    await faraday.runner.cleanup()
+
+
+@pytest.fixture
+async def connected_agent(store, monkeypatch, faraday_socketio):
+    url = await faraday_socketio.start()
+    dispatcher = Dispatcher(None, store=store)
+    use_custom_cmd(dispatcher, "sleep 30")
+
+    async def reset_websocket_token():
+        return "websocket-token"
+
+    monkeypatch.setattr(dispatcher, "reset_websocket_token", reset_websocket_token)
+    dispatcher.sio.register_namespace(DispatcherNamespace(dispatcher=dispatcher, namespace="/dispatcher"))
+    await dispatcher.sio.connect(url)
+    # What main waits on: the agent is up while it doesn't return
+    dispatcher.waiting = asyncio.ensure_future(dispatcher.sio.wait())
+    # sio.wait() returns when engineio's read loop ends, after a fixed one second sleep
+    dispatcher.engineio_loop = dispatcher.sio.eio.read_loop_task
+    assert (await faraday_socketio.next_status())["running"] is True
+    yield dispatcher
+    if dispatcher.sio.connected:
+        await dispatcher.sio.disconnect()
+    await dispatcher.terminate_processes(timeout=5)
+    dispatcher.waiting.cancel()
+
+
+async def assert_agent_stops(agent):
+    # Takes a tenth of a second. Disconnecting again from on_disconnect leaves engineio's write loop waiting
+    # for a close packet that was already dropped, and the loop ends seconds later on a timeout
+    await asyncio.wait_for(asyncio.shield(agent.engineio_loop), timeout=3)
+    await asyncio.wait_for(agent.waiting, timeout=10)
+    assert not agent.sio.connected
+
+
+@pytest.mark.asyncio
+async def test_sigterm_reports_the_ended_runs_and_stops_the_agent(connected_agent, faraday_socketio):
+    await connected_agent.close("SIGTERM")
+
+    # The run whose executor was ended reports it before the agent disconnects
+    final = await faraday_socketio.next_status()
+    assert final["execution_ids"] == [7]
+    assert final["running"] is False
+    assert final["successful"] is False
+    # The agent stops instead of staying up accepting runs
+    await assert_agent_stops(connected_agent)
+
+
+@pytest.mark.asyncio
+async def test_faraday_ending_the_connection_stops_the_agent(connected_agent, faraday_socketio):
+    (sid,) = faraday_socketio.sids
+
+    await faraday_socketio.server.disconnect(sid, namespace="/dispatcher")
+
+    await assert_agent_stops(connected_agent)
+
+
+@pytest.mark.asyncio
+async def test_run_after_sigterm_is_rejected(dispatcher):
+    use_custom_cmd(dispatcher, "exit 0")
+    namespace = RecordingNamespace(dispatcher)
+
+    await dispatcher.close("SIGTERM")
+    await namespace.on_run({"workspaces": ["ws"], "execution_ids": [7], "executor": "custom", "args": {}})
+
+    (status,) = run_statuses(namespace)
+    assert status["running"] is False
+    assert status["successful"] is False
+    assert status["message"] == "agent stopping"
+
+
+@pytest.mark.asyncio
+async def test_websocket_run_after_sigterm_is_rejected(dispatcher):
+    use_custom_cmd(dispatcher, "exit 0")
+    await dispatcher.close("SIGTERM")
+    dispatcher.websocket = RecordingWebsocket()
+
+    await dispatcher.run_once(run_message([7]))
+
+    (status,) = dispatcher.websocket.sent
+    assert status["successful"] is False
+    assert status["message"] == "agent stopping"
 
 
 @pytest.mark.parametrize("value", ["false", "T", True])

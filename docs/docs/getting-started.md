@@ -352,7 +352,9 @@ To change the limit, set the `DISPATCHER_MAX_CONCURRENT_RUNS` environment variab
 number keeps the default of 10.
 
 When the agent stops or loses the connection with Faraday, it ends the executors still running: they get
-`SIGTERM`, and `SIGKILL` 5 seconds later if they haven't stopped.
+`SIGTERM`, and `SIGKILL` 5 seconds later if they haven't stopped. On `SIGTERM` the agent also rejects new runs
+with the message `agent stopping`, and waits up to 5 seconds for the runs it ended to report their final status
+before disconnecting.
 
 [faraday]: https://github.com/infobyte/faraday
 [executors]: technical/agents.md#executors

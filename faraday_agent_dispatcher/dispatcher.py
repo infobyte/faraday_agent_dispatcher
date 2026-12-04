@@ -73,6 +73,8 @@ logger = logging.get_logger()
 CAPABILITIES_CACHE_SECONDS = 600
 # What's left in a killed executor's pipes is small, reading it can't take long
 PIPES_DRAIN_SECONDS = 5
+# On SIGTERM, how long the runs whose executors were ended have to send their final status
+FINAL_STATUS_SECONDS = 5
 
 logging.setup_logging()
 
@@ -680,8 +682,8 @@ class Dispatcher:
                                     }
                                 )
                             )
-        except Dispatcher.AgentBusyError:
-            logger.warning(f"Executor {executor.name} not started: agent busy")
+        except Dispatcher.AgentBusyError as e:
+            logger.warning(f"Executor {executor.name} not started: {e}")
             await self.websocket.send(
                 json.dumps(
                     {
@@ -690,7 +692,7 @@ class Dispatcher:
                         "executor_name": executor.name,
                         "running": False,
                         "successful": False,
-                        "message": "agent busy",
+                        "message": str(e),
                     }
                 )
             )
@@ -722,6 +724,8 @@ class Dispatcher:
                 limit = 10
             self._run_semaphore = asyncio.Semaphore(max(limit, 1))
             self._processes = set()
+            # The tasks of the runs holding a slot, which report their final status before leaving it
+            self._run_tasks = set()
         return self._run_semaphore, self._processes
 
     @staticmethod
@@ -814,10 +818,16 @@ class Dispatcher:
                 task.cancel()
             await self.websocket.close(code=1000, reason=f"{signal} received")
         await self.terminate_processes()
+        self._run_state()
+        if self._run_tasks:
+            await asyncio.wait(list(self._run_tasks), timeout=FINAL_STATUS_SECONDS)
         for task in self.executor_tasks[Dispatcher.TaskLabels.CONNECTION_CHECK]:
             task.cancel()
         if self.capabilities_task:
             self.capabilities_task.cancel()
+        # main waits on the Socket.IO connection: until it ends, the agent stays up accepting runs
+        if getattr(self.sio, "connected", False):
+            await self.sio.disconnect()
         await asyncio.sleep(0.25)
 
     async def check_connection(self):
@@ -898,16 +908,28 @@ class RunSlot:
         self.dispatcher = dispatcher
         self.semaphore = None
         self.process = None
+        self.task = None
 
     async def __aenter__(self):
+        if getattr(self.dispatcher, "sigterm_received", False):
+            raise Dispatcher.AgentBusyError("agent stopping")
         semaphore, _ = self.dispatcher._run_state()
         if semaphore.locked():
             raise Dispatcher.AgentBusyError("agent busy")
         await semaphore.acquire()
         self.semaphore = semaphore
+        self.task = asyncio.current_task()
+        self.dispatcher._run_tasks.add(self.task)
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        try:
+            await self._leave(exc_type)
+        finally:
+            self.dispatcher._run_tasks.discard(self.task)
+        return False
+
+    async def _leave(self, exc_type):
         if self.process is None:
             self.semaphore.release()
         elif exc_type is not None:
@@ -918,7 +940,6 @@ class RunSlot:
                 await asyncio.wait_for(self.process.communicate(), timeout=PIPES_DRAIN_SECONDS)
             except Exception as e:
                 logger.warning("Could not read the output of a failed run to the end", exc_info=e)
-        return False
 
 
 async def read_output(*readers):
@@ -959,6 +980,11 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         await self.emit("executor_config_status", status)
 
     async def on_disconnect(self, *args, **kwargs):
+        # A disconnection already under way (close() on SIGTERM, Faraday ending the namespace) calls this too.
+        # Disconnecting again empties engineio's send queue before its write loop reads the close, and
+        # sio.wait(), which keeps the agent up, would hang until the ping timeout
+        if self.client.eio.state != "connected":
+            return
         await self.disconnect()
 
     async def emit_run_status(self, execution_ids, executor_name, message, running=False, successful=False):
@@ -983,9 +1009,9 @@ class DispatcherNamespace(socketio.AsyncClientNamespace):
         agent_name = self.dispatcher.agent_name
         try:
             await self.run_executor(data, execution_ids)
-        except Dispatcher.AgentBusyError:
-            logger.warning(f"Executor {executor_name} not started: agent busy")
-            await self.emit_run_status(execution_ids, executor_name, "agent busy")
+        except Dispatcher.AgentBusyError as e:
+            logger.warning(f"Executor {executor_name} not started: {e}")
+            await self.emit_run_status(execution_ids, executor_name, str(e))
         except Exception as e:
             logger.error(f"Executor {executor_name} failed: {e}")
             logger.debug("Run failed traceback", exc_info=e)
