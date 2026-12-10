@@ -21,7 +21,7 @@
 
 ### Software requirements
 
-- **Python** >= 3.8 (3.8, 3.9, 3.10 officially tested)
+- **Python** >= 3.11, as Faraday (3.11, 3.12, 3.13 and 3.14 officially tested)
 - **pip** (Python package manager)
 - **Faraday Server** running and accessible via network
 - **Connectivity** to the Faraday Server REST API and WebSocket ports
@@ -30,7 +30,7 @@
 
 - Linux (recommended)
 - macOS
-- Windows (with Python 3.8+)
+- Windows (with Python 3.11+)
 - Docker (Python 3.13-slim or Kali Linux based images available)
 
 ## Install

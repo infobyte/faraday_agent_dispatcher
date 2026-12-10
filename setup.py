@@ -46,9 +46,10 @@ requirements = [
     "psutil",
     "pytenable",
     "python-socketio==5.8.0",
-    # From 4.13 the websocket transport needs aiohttp.ClientWSTimeout (aiohttp>=3.11, Python>=3.9)
-    "python-engineio<4.13; python_version < '3.9'",
     "requests-ratelimiter",
+    # faraday-plugins' burp plugin imports distutils, removed in Python 3.12: setuptools provides it
+    # from 66.1.0. Remove once faraday-plugins drops it (faradaysec/faraday-plugins#389)
+    "setuptools>=66.1.0",
 ]
 
 setup_requirements = ["pytest-runner", "click", "setuptools_scm"]
@@ -58,7 +59,8 @@ extra_req = {
     "test": [
         "pytest",
         "pytest-cov",
-        "pytest-asyncio==0.18.3",
+        # The first one that supports pytest 9
+        "pytest-asyncio>=1.3.0",
     ],
     "docs": [
         "mkdocs",
@@ -69,16 +71,18 @@ extra_req = {
 setup(
     author="Faraday Development Team",
     author_email="devel@faradaysec.com",
-    python_requires=">=3.8",
+    # The versions Faraday supports
+    python_requires=">=3.11",
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Intended Audience :: Developers",
         "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
         "Natural Language :: English",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.8",
-        "Programming Language :: Python :: 3.9",
-        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3.14",
     ],
     description="Faraday agent dispatcher to communicate an agent to faraday",
     entry_points={
