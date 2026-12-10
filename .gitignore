@@ -166,3 +166,9 @@ logs/*
 
 # MacOS ds files
 .DS_Store
+
+# Made by tests/conftest.py on every run
+tests/data/ok.crt
+tests/data/ok.key
+tests/data/wrong.crt
+tests/data/other.key

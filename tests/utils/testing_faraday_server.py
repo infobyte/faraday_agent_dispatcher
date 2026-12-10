@@ -5,6 +5,7 @@ import ssl
 from typing import Dict
 
 import pytest
+import pytest_asyncio
 import random
 import secrets
 import pathlib
@@ -244,7 +245,7 @@ test_config_params = [
 ]
 
 
-@pytest.fixture(
+@pytest_asyncio.fixture(
     params=test_config_params,
     ids=lambda elem: f"SSL: {elem['is_ssl']}, BaseRoute: " f"{elem['has_base_route']}",
 )
