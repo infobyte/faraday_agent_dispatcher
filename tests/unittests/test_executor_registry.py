@@ -5,6 +5,7 @@ from copy import deepcopy
 
 import aiohttp
 import pytest
+import pytest_asyncio
 import socketio
 from aiohttp import web
 
@@ -896,14 +897,15 @@ class FaradaySocketIO:
         return f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
 
 
-@pytest.fixture
+# pytest-asyncio runs in strict mode: an async fixture needs its own decorator
+@pytest_asyncio.fixture
 async def faraday_socketio():
     faraday = FaradaySocketIO()
     yield faraday
     await faraday.runner.cleanup()
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def connected_agent(store, monkeypatch, faraday_socketio):
     url = await faraday_socketio.start()
     dispatcher = Dispatcher(None, store=store)
