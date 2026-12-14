@@ -42,7 +42,7 @@ def build_command(output_path: Path):
 
     if host_list:
         host_file = output_path.parent / "hosts.txt"
-        host_file.write_text("\n".join(json.loads(host_list)))
+        host_file.write_text("\n".join(str(host) for host in json.loads(host_list)))
         cmd += ["-list", str(host_file)]
     else:
         cmd += ["-host", host]

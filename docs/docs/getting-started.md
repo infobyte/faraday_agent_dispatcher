@@ -341,6 +341,30 @@ ignored, with a warning.
     WARNING - Executor {EXECUTOR_NAME} finished with exit code 1
     ```
 
+### Concurrent runs
+
+An agent runs up to 10 executors at the same time. Each run counts from its dependency checks until its
+executor ends. A run that arrives while the agent is full is not queued: it fails at once in Faraday with the
+message `agent busy`, scheduled runs included, and it isn't retried.
+
+To change the limit, set the `DISPATCHER_MAX_CONCURRENT_RUNS` environment variable before starting the agent
+(with docker, `-e DISPATCHER_MAX_CONCURRENT_RUNS=20`). Values below 1 count as 1, and a value that isn't a
+number keeps the default of 10.
+
+A run shows as running in Faraday as soon as the agent accepts it, before checking the executor's
+dependencies.
+
+When the agent stops or loses the connection with Faraday, it ends the executors still running: they get
+`SIGTERM`, and `SIGKILL` 5 seconds later if they haven't stopped.
+
+- On `SIGTERM` or `SIGINT` (Ctrl-C) the agent rejects new runs with the message `agent stopping`, waits up to
+  5 seconds for the runs it ended to report their final status, disconnects and exits with code 0. While it's
+  still starting, it exits without connecting once the registration step returns.
+- When the connection is lost (Faraday ends it, or the network drops), the agent can't report anymore: Faraday
+  closes the runs it had as running with the message `Execution terminated due to agent disconnection.`, even
+  one whose executor had just finished. The agent exits with code 1 instead of reconnecting, so its supervisor
+  (systemd, Docker's restart policy) starts it again.
+
 [faraday]: https://github.com/infobyte/faraday
 [executors]: technical/agents.md#executors
 [custom]: technical/agents.md#custom-executors

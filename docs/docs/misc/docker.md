@@ -57,7 +57,8 @@ $ docker run -v {ABSOLUTE_PATH_TO_YAML}:/root/.faraday/config/dispatcher.yaml \
 
 `FARADAY_AGENT_TOKEN` is the 64 characters token of an agent already created in
 Faraday, so the agent does not need to register. See all the variables in the
-[getting started guide][getting-started].
+[getting started guide][getting-started], including `DISPATCHER_MAX_CONCURRENT_RUNS`, the number of executors
+the agent runs at the same time.
 
 ### Templates
 
