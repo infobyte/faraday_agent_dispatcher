@@ -21,7 +21,7 @@
 
 ### Software requirements
 
-- **Python** >= 3.8 (3.8, 3.9, 3.10 officially tested)
+- **Python** >= 3.11, as Faraday (3.11, 3.12, 3.13 and 3.14 officially tested)
 - **pip** (Python package manager)
 - **Faraday Server** running and accessible via network
 - **Connectivity** to the Faraday Server REST API and WebSocket ports
@@ -30,7 +30,7 @@
 
 - Linux (recommended)
 - macOS
-- Windows (with Python 3.8+)
+- Windows (with Python 3.11+)
 - Docker (Python 3.13-slim or Kali Linux based images available)
 
 ## Install
@@ -251,6 +251,67 @@ $ faraday-dispatcher run --token={TOKEN}
     $ faraday-dispatcher run
     ```
 
+### Start the agent without the wizard
+
+The server settings can be passed to `run` directly, so the agent can be started
+without running the config wizard first:
+
+```shell
+$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN}
+```
+
+If there is no configuration yet, a new one is created and the agent is named
+after the hostname. The options are saved, so afterwards you can run it
+without them.
+
+| Option | Environment variable | Description |
+|---|---|---|
+| `--url` | `FARADAY_URL` | Faraday server URL, such as `https://faraday.example.com:5985/base_route`. Sets the host, ports, ssl and base route |
+| `--agent-token` | `FARADAY_AGENT_TOKEN` | Token of an agent already created in Faraday (64 characters). The agent does not register |
+| `--name` | `FARADAY_AGENT_NAME` | Agent name used when registering. Defaults to the hostname for a new configuration |
+| `--ssl-cert` | `FARADAY_SSL_CERT` | CA certificate to verify the Faraday server |
+| `--ssl-ignore` / `--no-ssl-ignore` | `FARADAY_SSL_IGNORE` | Skip the Faraday server certificate verification |
+| `--remote-config` / `--no-remote-config` | `FARADAY_REMOTE_CONFIG` | Let Faraday create, update and delete this agent's executors, disabled by default. See [Managing executors from Faraday](technical/remote-config.md) |
+| `--dispatcher-id` | `FARADAY_DISPATCHER_ID` | Id shown by Faraday's agent wizard (22 characters). On registration, the agent created in the wizard is claimed, with its name and description. It's single-use and not saved |
+
+???+ note
+    The registration token (`--token`) has no environment variable: Faraday rotates
+    it, so it is only valid for the first run. For containers, use `FARADAY_AGENT_TOKEN`.
+
+When the agent is created with Faraday's wizard, the wizard shows the command to
+run, with the registration token, the agent's `--dispatcher-id` and
+`--remote-config`, so its executors can be managed from Faraday:
+
+```shell
+$ faraday-dispatcher run --url https://faraday.example.com --token={TOKEN} --dispatcher-id={ID} --remote-config
+```
+
+If Faraday answers that the id is unknown or already used, generate a new
+command with the wizard.
+
+### Storing the configuration in a database
+
+By default the configuration is stored in `~/.faraday/config/dispatcher.yaml`
+(or the file passed with `-c`). Alternatively, it can be stored in a SQLite
+database by adding the `--use-db` option to both `run` and `config-wizard`:
+
+```shell
+$ faraday-dispatcher config-wizard --use-db
+$ faraday-dispatcher run --use-db
+```
+
+The database is created at `~/.faraday/config/dispatcher.db`, readable only by
+its owner. With `-c`, it is created next to that file instead (`-c agent.yaml`
+uses `agent.db`), so agents started with different config files do not share it.
+Use `--db-file PATH` to choose another location (it implies `--use-db`).
+
+The first time `run` uses the database, the yaml configuration (the `-c` file or
+the default one) is imported into it. `config-wizard` only writes the database
+when you save. The yaml file is not modified, so you can go
+back by running without `--use-db`. From then on, the database is the source of
+truth: a `-c` file passed along a database that already holds a configuration is
+ignored, with a warning.
+
 ### Running an executor from faraday
 
 1. Go to https://__{faraday_server_host}__/automation/agents
@@ -279,6 +340,30 @@ $ faraday-dispatcher run --token={TOKEN}
     [Executor data and errors]
     WARNING - Executor {EXECUTOR_NAME} finished with exit code 1
     ```
+
+### Concurrent runs
+
+An agent runs up to 10 executors at the same time. Each run counts from its dependency checks until its
+executor ends. A run that arrives while the agent is full is not queued: it fails at once in Faraday with the
+message `agent busy`, scheduled runs included, and it isn't retried.
+
+To change the limit, set the `DISPATCHER_MAX_CONCURRENT_RUNS` environment variable before starting the agent
+(with docker, `-e DISPATCHER_MAX_CONCURRENT_RUNS=20`). Values below 1 count as 1, and a value that isn't a
+number keeps the default of 10.
+
+A run shows as running in Faraday as soon as the agent accepts it, before checking the executor's
+dependencies.
+
+When the agent stops or loses the connection with Faraday, it ends the executors still running: they get
+`SIGTERM`, and `SIGKILL` 5 seconds later if they haven't stopped.
+
+- On `SIGTERM` or `SIGINT` (Ctrl-C) the agent rejects new runs with the message `agent stopping`, waits up to
+  5 seconds for the runs it ended to report their final status, disconnects and exits with code 0. While it's
+  still starting, it exits without connecting once the registration step returns.
+- When the connection is lost (Faraday ends it, or the network drops), the agent can't report anymore: Faraday
+  closes the runs it had as running with the message `Execution terminated due to agent disconnection.`, even
+  one whose executor had just finished. The agent exits with code 1 instead of reconnecting, so its supervisor
+  (systemd, Docker's restart policy) starts it again.
 
 [faraday]: https://github.com/infobyte/faraday
 [executors]: technical/agents.md#executors

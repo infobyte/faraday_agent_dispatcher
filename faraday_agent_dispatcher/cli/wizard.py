@@ -6,6 +6,7 @@ import click
 from pathlib import Path
 
 from faraday_agent_dispatcher import config
+from faraday_agent_dispatcher.config_store import ConfigStore, YamlStore, load_config, persist_config
 from faraday_agent_dispatcher.cli.utils.exceptions import WizardCanceledOption
 from faraday_agent_dispatcher.cli.utils.model_load import (
     process_agent,
@@ -21,6 +22,7 @@ from faraday_agent_dispatcher.utils.metadata_utils import (
     check_metadata,
 )
 from faraday_agent_dispatcher.config import Sections
+from faraday_agent_dispatcher.executor import INVALID_NAME_CHARACTERS
 from faraday_agent_dispatcher.utils.text_utils import Bcolors
 from faraday_agent_dispatcher.cli.utils.general_inputs import (
     choose_adm,
@@ -44,15 +46,15 @@ class Wizard:
         Sections.EXECUTOR_PARAMS,
         Sections.EXECUTOR_VARENVS,
     ]
-    SPECIAL_CHARACTER = [",", "/", "\\"]
+    SPECIAL_CHARACTER = INVALID_NAME_CHARACTERS
 
-    def __init__(self, config_filepath: Path):
-        self.config_filepath = config_filepath
+    def __init__(self, config_filepath: Path = None, store: ConfigStore = None):
+        self.store = store or YamlStore(config_filepath)
 
         try:
-            config.reset_config(config_filepath)
+            load_config(self.store)
         except ValueError as e:
-            if e.args[1] or config_filepath.is_file():
+            if not isinstance(self.store, YamlStore) or e.args[1] or self.store.path.is_file():
                 # the filepath is either a file, or a folder containing a file,
                 # which can't be processed
                 raise e
@@ -98,7 +100,7 @@ class Wizard:
                 except ValueError as e:
                     click.secho(f"{e}", fg="red")
         if not ignore_changes:
-            config.save_config(self.config_filepath)
+            persist_config(self.store)
 
     def load_executors(self):
         if Sections.AGENT in config.instance:

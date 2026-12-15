@@ -29,6 +29,7 @@ import sys
 from itsdangerous import TimestampSigner
 
 from faraday_agent_dispatcher.dispatcher import Dispatcher
+from faraday_agent_dispatcher.config_store import SqliteStore
 from faraday_agent_dispatcher.config import (
     instance as configuration,
     Sections,
@@ -91,6 +92,7 @@ def test_basic_built(tmp_custom_config, config_changes_dict):  # noqa F811
         Dispatcher(None, config_path)
 
 
+@pytest.mark.parametrize("use_db", [False, True], ids=["yaml", "sqlite"])
 @pytest.mark.parametrize(
     "register_options",
     generate_register_options(),
@@ -99,9 +101,11 @@ def test_basic_built(tmp_custom_config, config_changes_dict):  # noqa F811
 @pytest.mark.asyncio
 async def test_start_and_register(
     register_options,
+    use_db,
     test_config: FaradayTestConfig,  # noqa F811
     tmp_default_config,  # noqa F811
     test_logger_handler,  # noqa F811
+    tmp_path,
 ):
     os.environ["DISPATCHER_TEST"] = "True"
     if "use_ssl" in register_options:
@@ -144,12 +148,18 @@ async def test_start_and_register(
     tmp_default_config.save()
 
     # Init and register it
-    dispatcher = Dispatcher(client.session, tmp_default_config.config_file_path)
+    if use_db:
+        store = SqliteStore(tmp_path / "dispatcher.db", import_from=tmp_default_config.config_file_path)
+        dispatcher = Dispatcher(client.session, store=store)
+    else:
+        dispatcher = Dispatcher(client.session, tmp_default_config.config_file_path)
 
     if "expected_exception" not in register_options:
         await dispatcher.register(test_config.registration_token)
         # Control tokens
         assert dispatcher.agent_token == test_config.agent_token
+        if use_db:
+            assert store.load()[Sections.TOKENS]["agent"] == test_config.agent_token
 
         signer = TimestampSigner(test_config.app_config["SECRET_KEY"], salt="websocket_agent")
         agent_id = int(signer.unsign(dispatcher.websocket_token).decode("utf-8"))
@@ -254,7 +264,7 @@ async def test_run_once(
             "fails": DATA_TYPE["boolean"],
         }
         configuration[Sections.AGENT][Sections.EXECUTORS][ex] = {
-            "cmd": f"python {path_to_basic_executor}",
+            "cmd": f"{sys.executable} {path_to_basic_executor}",
             "params": {},
             "varenvs": {},
         }
@@ -272,10 +282,9 @@ async def test_run_once(
         }
 
         if "varenvs" in executor_options:
+            executor_varenvs = configuration[Sections.AGENT][Sections.EXECUTORS][ex][Sections.EXECUTOR_VARENVS]
             for varenv in executor_options["varenvs"]:
-                configuration[Sections.AGENT][Sections.EXECUTORS][ex][Sections.EXECUTOR_VARENVS][varenv] = (
-                    executor_options["varenvs"][varenv]
-                )
+                executor_varenvs[varenv] = executor_options["varenvs"][varenv]
 
         max_size = str(64 * 1024) if "max_size" not in executor_options else executor_options["max_size"]
         configuration[Sections.AGENT][Sections.EXECUTORS][ex]["max_size"] = max_size

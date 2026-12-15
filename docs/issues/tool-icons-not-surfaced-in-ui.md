@@ -31,7 +31,7 @@ trufflehog, vicarius, wazuh
 ## Why the manifest `image` field doesn't help today
 
 Manifests carry an `image` field (`null` on every shipping manifest), but the
-dispatcher's `JOIN_AGENT` payload in `dispatcher_io.py:656-679` only forwards
+dispatcher's `JOIN_AGENT` payload in `dispatcher.py:656-679` only forwards
 `executor_name`, `args`, `category`, and `tool` to the server — `image` is
 never sent. There's also no executor-metadata REST endpoint
 (`/_api/v3/executors_data`, `/_api/v3/agent_executors`, etc. all return 404).
@@ -41,7 +41,7 @@ consumes it**.
 ## Suggested fix (server-side, three pieces)
 
 1. **Dispatcher**: include the image in the JOIN_AGENT payload. In
-   `dispatcher_io.on_connect`, alongside `category` add
+   `dispatcher.on_connect`, alongside `category` add
    `"image": manifests.get(executor.repo_name, {}).get("image")`.
 2. **Faraday server**: persist the image on the `Executor` model and expose
    it on nested executors in `GET /_api/v3/agents`.
@@ -73,7 +73,7 @@ Two ugly options, both kept here for reference:
 
 ## Cross-refs
 
-- Dispatcher JOIN_AGENT shape: `faraday_agent_dispatcher/dispatcher_io.py:656-679`
+- Dispatcher JOIN_AGENT shape: `faraday_agent_dispatcher/dispatcher.py:656-679`
 - Manifest schema fields (already includes `"image": null` in every shipping
   manifest): `faraday_agent_dispatcher/static/manifests/*.json`,
   `faraday_agent_parameters_types/static/manifests/*.json`

@@ -96,7 +96,7 @@ for path, snippets in replacements.items():
 PY
 
 # --- Offensive Checks: surface our manifests to faraday_agent_parameters_types ---
-# The dispatcher's on_connect (dispatcher_io.py:657) reads executor categories
+# The dispatcher's on_connect (dispatcher.py:657) reads executor categories
 # from faraday_agent_parameters_types.utils.get_manifests(), which scans only
 # that package's static/manifests dir. Without copying our 21 manifests there,
 # every offensive-check executor lands on the Faraday server with category=null
