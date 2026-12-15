@@ -1,3 +1,16 @@
+3.10.0 [Dec 15h, 2026]:
+---
+ * [ADD] Add an optional SQLite storage for the dispatcher configuration, enabled with `--use-db` / `--db-file` in `run` and `config-wizard`. The yaml config is imported on first use and left untouched; without the flag nothing changes. #284
+ * [ADD] Start the dispatcher without the config wizard: `run` accepts `--url`, `--agent-token`, `--name`, `--ssl-cert` and `--ssl-ignore` (also as `FARADAY_*` environment variables), creating the config if needed and persisting the values. #285
+ * [ADD] Manage executors at runtime from Faraday: create, update, enable/disable and delete them with the `executor_config` event, without restarting the dispatcher. Disabled by default, enable it with `agent.remote_config: true` or `--remote-config` / `FARADAY_REMOTE_CONFIG`. Announce `enabled`, `varenvs_set` and `features` in `join_agent`, and the host's available executors with `agent_capabilities`. Refresh the websocket token on reconnection. Fix the "executor does not exist" run status not reaching Faraday. #286
+ * [ADD] Faraday can read the values of an executor's non-sensitive environment variables, the ones its manifest marks as such, with the `read` action of `executor_config`. #291
+ * [ADD] Add the `--dispatcher-id` / `FARADAY_DISPATCHER_ID` option, so the registration claims the agent created in Faraday's wizard and keeps its name and description. #292
+ * [MOD] Merge `dispatcher_io.py` into `dispatcher.py`, removing the unused legacy dispatcher, so the unit tests now cover the code that actually runs. Restore numeric var env support (e.g. `PORT: 8080`) lost in the socket.io dispatcher. #283
+ * [MOD] The agent requires Python 3.11 or later, the versions Faraday supports, and is tested with 3.11, 3.12, 3.13 and 3.14 instead of 3.8, 3.9 and 3.10. The burp executor works again on Python 3.12 and later, where it failed with "No module named 'distutils'" (also in the Docker image, based on Python 3.13). #311
+ * [FIX] Pin python-engineio below 4.13 on Python 3.8, where it fails to open the websocket connection with "module aiohttp has no attribute ClientWSTimeout". #286
+ * [FIX] Add `--remote-config` to the wizard command and the run options in the docs. #293
+ * [FIX] Limit an agent to 10 concurrent runs (`DISPATCHER_MAX_CONCURRENT_RUNS`, extra runs fail with "agent busy"), end executors and report a final status for every run when the agent stops or disconnects, and accept numbers in the list arguments of nmap, naabu and subfinder. #296
+
 3.9.2 [October 6th, 2026]:
 ---
  * [ADD] Add hardware requirements to the documentation. #275
